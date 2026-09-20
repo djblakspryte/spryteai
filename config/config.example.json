@@ -82,7 +82,7 @@
     "user": "postgres",
     "password": "",
     "pool_size": 10,
-    "legacy_database": "discord_data"
+    "port": 5432
   },
   "privatebin": {
     "url": "https://privatebin.net"
@@ -220,9 +220,9 @@
         "Administrator",
         "Moderator",
         "Staff",
-        "👑 Admin",
-        "🛡️ Moderator",
-        "🧰 Staff"
+        "\ud83d\udc51 Admin",
+        "\ud83d\udee1\ufe0f Moderator",
+        "\ud83e\uddf0 Staff"
       ],
       "community_role_keys": [
         "admin",
@@ -248,21 +248,21 @@
         "Staff",
         "VIP",
         "Subscriber",
-        "💎 VIP",
-        "⭐ Subscriber",
-        "👑 Admin",
-        "🛡️ Moderator",
-        "🧰 Staff"
+        "\ud83d\udc8e VIP",
+        "\u2b50 Subscriber",
+        "\ud83d\udc51 Admin",
+        "\ud83d\udee1\ufe0f Moderator",
+        "\ud83e\uddf0 Staff"
       ]
     },
     "self_role_groups": {
       "notifications": {
         "label": "Notifications",
-        "emoji": "🔔"
+        "emoji": "\ud83d\udd14"
       },
       "interests": {
         "label": "Interests",
-        "emoji": "🎮"
+        "emoji": "\ud83c\udfae"
       }
     },
     "onboarding_title": "Choose your community roles",
@@ -270,7 +270,7 @@
     "onboarding_footer": "SpryteAI Community Onboarding",
     "role_definitions": {
       "admin": {
-        "name": "👑 Admin",
+        "name": "\ud83d\udc51 Admin",
         "aliases": [
           "Admin",
           "Administrator"
@@ -284,7 +284,7 @@
         ]
       },
       "moderator": {
-        "name": "🛡️ Moderator",
+        "name": "\ud83d\udee1\ufe0f Moderator",
         "aliases": [
           "Moderator",
           "Mod"
@@ -304,7 +304,7 @@
         ]
       },
       "staff": {
-        "name": "🧰 Staff",
+        "name": "\ud83e\uddf0 Staff",
         "aliases": [
           "Staff"
         ],
@@ -314,8 +314,8 @@
         "preserve": true
       },
       "live_alerts": {
-        "name": "🔴 Live Alerts",
-        "emoji": "🔴",
+        "name": "\ud83d\udd34 Live Alerts",
+        "emoji": "\ud83d\udd34",
         "description": "Get notified whenever BlakSpryte goes live.",
         "self_assignable": true,
         "group": "notifications",
@@ -323,8 +323,8 @@
         "preserve": true
       },
       "dj_alerts": {
-        "name": "🎧 DJ Alerts",
-        "emoji": "🎧",
+        "name": "\ud83c\udfa7 DJ Alerts",
+        "emoji": "\ud83c\udfa7",
         "description": "Get notified for DJ sets and music streams.",
         "self_assignable": true,
         "group": "notifications",
@@ -332,8 +332,8 @@
         "preserve": true
       },
       "gaming_alerts": {
-        "name": "🎮 Gaming Alerts",
-        "emoji": "🎮",
+        "name": "\ud83c\udfae Gaming Alerts",
+        "emoji": "\ud83c\udfae",
         "description": "Get notified for gaming streams.",
         "self_assignable": true,
         "group": "notifications",
@@ -341,26 +341,26 @@
         "preserve": true
       },
       "pokemon_alerts": {
-        "name": "🌿 Pokémon Alerts",
-        "emoji": "🌿",
-        "description": "Opt in to special Pokémon-related alerts.",
+        "name": "\ud83c\udf3f Pok\u00e9mon Alerts",
+        "emoji": "\ud83c\udf3f",
+        "description": "Opt in to special Pok\u00e9mon-related alerts.",
         "self_assignable": true,
         "group": "notifications",
         "create": true,
         "preserve": true
       },
       "pokemon_trainer": {
-        "name": "⚡ Pokémon Trainer",
-        "emoji": "⚡",
-        "description": "Access the Pokémon League and show that you play the server Pokémon game.",
+        "name": "\u26a1 Pok\u00e9mon Trainer",
+        "emoji": "\u26a1",
+        "description": "Access the Pok\u00e9mon League and show that you play the server Pok\u00e9mon game.",
         "self_assignable": true,
         "group": "interests",
         "create": true,
         "preserve": true
       },
       "the_isle": {
-        "name": "🦖 The Isle",
-        "emoji": "🦖",
+        "name": "\ud83e\udd96 The Isle",
+        "emoji": "\ud83e\udd96",
         "description": "Access The Isle community channel.",
         "self_assignable": true,
         "group": "interests",
@@ -368,8 +368,8 @@
         "preserve": true
       },
       "music_dj": {
-        "name": "🎵 Music / DJ",
-        "emoji": "🎵",
+        "name": "\ud83c\udfb5 Music / DJ",
+        "emoji": "\ud83c\udfb5",
         "description": "Access the DJ BlakSpryte music community.",
         "self_assignable": true,
         "group": "interests",
@@ -377,12 +377,12 @@
         "preserve": true
       },
       "vip": {
-        "name": "💎 VIP",
+        "name": "\ud83d\udc8e VIP",
         "create": true,
         "preserve": true
       },
       "subscriber": {
-        "name": "⭐ Subscriber",
+        "name": "\u2b50 Subscriber",
         "create": true,
         "preserve": true
       },
@@ -396,47 +396,47 @@
     "layout": [
       {
         "key": "start_here",
-        "name": "👋・START HERE",
+        "name": "\ud83d\udc4b\u30fbSTART HERE",
         "public": true,
         "channels": [
           {
             "key": "welcome",
-            "name": "👋・welcome",
+            "name": "\ud83d\udc4b\u30fbwelcome",
             "type": "text",
             "topic": "Start here: welcome information and how the community works.",
             "read_only": true
           },
           {
             "key": "rules",
-            "name": "📜・rules",
+            "name": "\ud83d\udcdc\u30fbrules",
             "type": "text",
             "topic": "Community rules and expectations.",
             "read_only": true
           },
           {
             "key": "announcements",
-            "name": "📢・announcements",
+            "name": "\ud83d\udce2\u30fbannouncements",
             "type": "text",
             "topic": "Official community announcements.",
             "read_only": true
           },
           {
             "key": "roles",
-            "name": "🎭・roles",
+            "name": "\ud83c\udfad\u30fbroles",
             "type": "text",
             "topic": "Choose your notification and interest roles.",
             "read_only": true
           },
           {
             "key": "stream_schedule",
-            "name": "📅・stream-schedule",
+            "name": "\ud83d\udcc5\u30fbstream-schedule",
             "type": "text",
             "topic": "Upcoming streams and scheduled community events.",
             "read_only": true
           },
           {
             "key": "faq",
-            "name": "❓・faq",
+            "name": "\u2753\u30fbfaq",
             "type": "text",
             "topic": "Frequently asked questions about the server, stream, and SpryteAI."
           }
@@ -444,119 +444,119 @@
       },
       {
         "key": "blakspryte_live",
-        "name": "🔴・BLAKSPRYTE LIVE",
+        "name": "\ud83d\udd34\u30fbBLAKSPRYTE LIVE",
         "public": true,
         "channels": [
           {
             "key": "live_now",
-            "name": "🔴・live-now",
+            "name": "\ud83d\udd34\u30fblive-now",
             "type": "text",
             "topic": "Live stream announcements from DJ BlakSpryte.",
             "read_only": true
           },
           {
             "key": "stream_chat",
-            "name": "💬・stream-chat",
+            "name": "\ud83d\udcac\u30fbstream-chat",
             "type": "text",
             "topic": "Keep the stream conversation going before and after going live."
           },
           {
             "key": "clips_and_highlights",
-            "name": "🎬・clips-and-highlights",
+            "name": "\ud83c\udfac\u30fbclips-and-highlights",
             "type": "text",
             "topic": "Share your favorite stream clips and highlights."
           },
           {
             "key": "content_drops",
-            "name": "📹・content-drops",
+            "name": "\ud83d\udcf9\u30fbcontent-drops",
             "type": "text",
             "topic": "New videos, posts, mixes, and content releases."
           },
           {
             "key": "stream_suggestions",
-            "name": "💡・stream-suggestions",
+            "name": "\ud83d\udca1\u30fbstream-suggestions",
             "type": "text",
             "topic": "Ideas and suggestions for future streams."
           },
           {
             "key": "what_should_i_play",
-            "name": "🎮・what-should-i-play",
+            "name": "\ud83c\udfae\u30fbwhat-should-i-play",
             "type": "text",
             "topic": "Vote and suggest what should be played next."
           },
           {
             "key": "stream_lounge",
-            "name": "🔊・stream-lounge",
+            "name": "\ud83d\udd0a\u30fbstream-lounge",
             "type": "voice"
           },
           {
             "key": "watch_party",
-            "name": "🍿・watch-party",
+            "name": "\ud83c\udf7f\u30fbwatch-party",
             "type": "voice"
           }
         ]
       },
       {
         "key": "community",
-        "name": "💬・COMMUNITY",
+        "name": "\ud83d\udcac\u30fbCOMMUNITY",
         "public": true,
         "channels": [
           {
             "key": "general",
-            "name": "💬・general",
+            "name": "\ud83d\udcac\u30fbgeneral",
             "type": "text",
             "topic": "General community conversation."
           },
           {
             "key": "introductions",
-            "name": "👋・introductions",
+            "name": "\ud83d\udc4b\u30fbintroductions",
             "type": "text",
             "topic": "Introduce yourself to the community."
           },
           {
             "key": "memes",
-            "name": "😂・memes",
+            "name": "\ud83d\ude02\u30fbmemes",
             "type": "text",
             "topic": "Memes and community humor."
           },
           {
             "key": "media",
-            "name": "📸・media",
+            "name": "\ud83d\udcf8\u30fbmedia",
             "type": "text",
             "topic": "Share photos, videos, art, and other media."
           },
           {
             "key": "polls",
-            "name": "🗳️・polls",
+            "name": "\ud83d\uddf3\ufe0f\u30fbpolls",
             "type": "text",
             "topic": "Community polls and votes."
           },
           {
             "key": "bot_commands",
-            "name": "🤖・bot-commands",
+            "name": "\ud83e\udd16\u30fbbot-commands",
             "type": "text",
             "topic": "Use SpryteAI utility and personal commands here."
           },
           {
             "key": "general_voice",
-            "name": "🔊・general",
+            "name": "\ud83d\udd0a\u30fbgeneral",
             "type": "voice"
           },
           {
             "key": "chill_lounge",
-            "name": "😌・chill-lounge",
+            "name": "\ud83d\ude0c\u30fbchill-lounge",
             "type": "voice"
           },
           {
             "key": "afk",
-            "name": "💤・afk",
+            "name": "\ud83d\udca4\u30fbafk",
             "type": "voice"
           }
         ]
       },
       {
         "key": "pokemon_league",
-        "name": "⚡・POKÉMON LEAGUE",
+        "name": "\u26a1\u30fbPOK\u00c9MON LEAGUE",
         "public": false,
         "access_roles": [
           "pokemon_trainer"
@@ -564,67 +564,67 @@
         "channels": [
           {
             "key": "pokemon_spawns",
-            "name": "🌿・pokemon-spawns",
+            "name": "\ud83c\udf3f\u30fbpokemon-spawns",
             "type": "text",
-            "topic": "Wild Pokémon appear here. Click the catch button and make your guess.",
+            "topic": "Wild Pok\u00e9mon appear here. Click the catch button and make your guess.",
             "read_only": true
           },
           {
             "key": "pokemon_lounge",
-            "name": "💬・pokemon-lounge",
+            "name": "\ud83d\udcac\u30fbpokemon-lounge",
             "type": "text",
-            "topic": "Pokémon discussion, teams, collections, and strategy."
+            "topic": "Pok\u00e9mon discussion, teams, collections, and strategy."
           },
           {
             "key": "battles_and_trades",
-            "name": "⚔️・battles-and-trades",
+            "name": "\u2694\ufe0f\u30fbbattles-and-trades",
             "type": "text",
-            "topic": "Challenge trainers and arrange Pokémon trades."
+            "topic": "Challenge trainers and arrange Pok\u00e9mon trades."
           },
           {
             "key": "gym_challenge",
-            "name": "🏟️・gym-challenge",
+            "name": "\ud83c\udfdf\ufe0f\u30fbgym-challenge",
             "type": "text",
             "topic": "Challenge Gym Leaders and work through regional progression."
           },
           {
             "key": "badges_and_flex",
-            "name": "🏆・badges-and-flex",
+            "name": "\ud83c\udfc6\u30fbbadges-and-flex",
             "type": "text",
-            "topic": "Show off badges, shinies, rare catches, and strong Pokémon."
+            "topic": "Show off badges, shinies, rare catches, and strong Pok\u00e9mon."
           },
           {
             "key": "pokemon_help",
-            "name": "📖・pokemon-help",
+            "name": "\ud83d\udcd6\u30fbpokemon-help",
             "type": "text",
-            "topic": "Pokémon bot help, mechanics, rarity, items, XP, and battle questions."
+            "topic": "Pok\u00e9mon bot help, mechanics, rarity, items, XP, and battle questions."
           },
           {
             "key": "pokemon_center",
-            "name": "🏥・pokemon-center",
+            "name": "\ud83c\udfe5\u30fbpokemon-center",
             "type": "voice"
           },
           {
             "key": "battle_stadium",
-            "name": "⚔️・battle-stadium",
+            "name": "\u2694\ufe0f\u30fbbattle-stadium",
             "type": "voice"
           }
         ]
       },
       {
         "key": "gaming",
-        "name": "🎮・GAMING",
+        "name": "\ud83c\udfae\u30fbGAMING",
         "public": true,
         "channels": [
           {
             "key": "gaming_general",
-            "name": "🎮・gaming-general",
+            "name": "\ud83c\udfae\u30fbgaming-general",
             "type": "text",
             "topic": "Games, releases, builds, and gaming conversation."
           },
           {
             "key": "the_isle",
-            "name": "🦖・the-isle",
+            "name": "\ud83e\udd96\u30fbthe-isle",
             "type": "text",
             "topic": "The Isle discussion, groups, builds, and screenshots.",
             "public": false,
@@ -634,42 +634,42 @@
           },
           {
             "key": "current_game",
-            "name": "🔥・current-game",
+            "name": "\ud83d\udd25\u30fbcurrent-game",
             "type": "text",
             "topic": "The current featured game on stream."
           },
           {
             "key": "looking_for_group",
-            "name": "👥・looking-for-group",
+            "name": "\ud83d\udc65\u30fblooking-for-group",
             "type": "text",
             "topic": "Find people to play with."
           },
           {
             "key": "game_clips",
-            "name": "🎥・game-clips",
+            "name": "\ud83c\udfa5\u30fbgame-clips",
             "type": "text",
             "topic": "Share gaming clips and highlights."
           },
           {
             "key": "squad_1",
-            "name": "1️⃣・squad-1",
+            "name": "1\ufe0f\u20e3\u30fbsquad-1",
             "type": "voice"
           },
           {
             "key": "squad_2",
-            "name": "2️⃣・squad-2",
+            "name": "2\ufe0f\u20e3\u30fbsquad-2",
             "type": "voice"
           },
           {
             "key": "gaming_lounge",
-            "name": "🎙️・gaming-lounge",
+            "name": "\ud83c\udf99\ufe0f\u30fbgaming-lounge",
             "type": "voice"
           }
         ]
       },
       {
         "key": "dj_blakspryte",
-        "name": "🎧・DJ BLAKSPRYTE",
+        "name": "\ud83c\udfa7\u30fbDJ BLAKSPRYTE",
         "public": false,
         "access_roles": [
           "music_dj"
@@ -677,55 +677,55 @@
         "channels": [
           {
             "key": "dj_chat",
-            "name": "🎧・dj-chat",
+            "name": "\ud83c\udfa7\u30fbdj-chat",
             "type": "text",
             "topic": "DJing, music, sets, and BlakSpryte discussion."
           },
           {
             "key": "now_playing",
-            "name": "🎵・now-playing",
+            "name": "\ud83c\udfb5\u30fbnow-playing",
             "type": "text",
             "topic": "Tracks, sets, and what is currently playing."
           },
           {
             "key": "song_requests",
-            "name": "🎶・song-requests",
+            "name": "\ud83c\udfb6\u30fbsong-requests",
             "type": "text",
             "topic": "Song and mix requests."
           },
           {
             "key": "mixes_and_remixes",
-            "name": "🔥・mixes-and-remixes",
+            "name": "\ud83d\udd25\u30fbmixes-and-remixes",
             "type": "text",
             "topic": "Mixes, mashups, remixes, and DJ releases."
           },
           {
             "key": "gear_and_setup",
-            "name": "🎛️・gear-and-setup",
+            "name": "\ud83c\udf9b\ufe0f\u30fbgear-and-setup",
             "type": "text",
             "topic": "DJ, streaming, audio, OBS, and gear discussion."
           },
           {
             "key": "music_discovery",
-            "name": "💿・music-discovery",
+            "name": "\ud83d\udcbf\u30fbmusic-discovery",
             "type": "text",
             "topic": "Share new tracks and music worth hearing."
           },
           {
             "key": "listening_room",
-            "name": "🎶・listening-room",
+            "name": "\ud83c\udfb6\u30fblistening-room",
             "type": "voice"
           },
           {
             "key": "dj_booth",
-            "name": "🎚️・dj-booth",
+            "name": "\ud83c\udf9a\ufe0f\u30fbdj-booth",
             "type": "voice"
           }
         ]
       },
       {
         "key": "supporters",
-        "name": "💎・SUPPORTERS",
+        "name": "\ud83d\udc8e\u30fbSUPPORTERS",
         "public": false,
         "access_roles": [
           "vip",
@@ -735,7 +735,7 @@
         "channels": [
           {
             "key": "subscriber_lounge",
-            "name": "⭐・subscriber-lounge",
+            "name": "\u2b50\u30fbsubscriber-lounge",
             "type": "text",
             "topic": "Subscriber community lounge.",
             "public": false,
@@ -745,7 +745,7 @@
           },
           {
             "key": "vip_lounge",
-            "name": "💎・vip-lounge",
+            "name": "\ud83d\udc8e\u30fbvip-lounge",
             "type": "text",
             "topic": "VIP community lounge.",
             "public": false,
@@ -755,7 +755,7 @@
           },
           {
             "key": "booster_lounge",
-            "name": "🚀・booster-lounge",
+            "name": "\ud83d\ude80\u30fbbooster-lounge",
             "type": "text",
             "topic": "Server Booster community lounge.",
             "public": false,
@@ -765,7 +765,7 @@
           },
           {
             "key": "behind_the_scenes",
-            "name": "🎬・behind-the-scenes",
+            "name": "\ud83c\udfac\u30fbbehind-the-scenes",
             "type": "text",
             "topic": "Behind-the-scenes content and supporter previews."
           }
@@ -773,49 +773,49 @@
       },
       {
         "key": "staff",
-        "name": "🛡️・STAFF",
+        "name": "\ud83d\udee1\ufe0f\u30fbSTAFF",
         "public": false,
         "staff_only": true,
         "channels": [
           {
             "key": "staff_chat",
-            "name": "🛡️・staff-chat",
+            "name": "\ud83d\udee1\ufe0f\u30fbstaff-chat",
             "type": "text",
             "topic": "Private staff coordination."
           },
           {
             "key": "reports",
-            "name": "🚨・reports",
+            "name": "\ud83d\udea8\u30fbreports",
             "type": "text",
             "topic": "Member reports and staff follow-up."
           },
           {
             "key": "mod_log",
-            "name": "📋・mod-log",
+            "name": "\ud83d\udccb\u30fbmod-log",
             "type": "text",
             "topic": "Moderation actions and records."
           },
           {
             "key": "bot_log",
-            "name": "🤖・bot-log",
+            "name": "\ud83e\udd16\u30fbbot-log",
             "type": "text",
             "topic": "SpryteAI operational logging and diagnostics."
           },
           {
             "key": "bot_testing",
-            "name": "🧪・bot-testing",
+            "name": "\ud83e\uddea\u30fbbot-testing",
             "type": "text",
             "topic": "Test commands and bot changes here."
           },
           {
             "key": "content_planning",
-            "name": "📝・content-planning",
+            "name": "\ud83d\udcdd\u30fbcontent-planning",
             "type": "text",
             "topic": "Stream, video, DJ, and community content planning."
           },
           {
             "key": "staff_voice",
-            "name": "🔊・staff",
+            "name": "\ud83d\udd0a\u30fbstaff",
             "type": "voice"
           }
         ]
@@ -872,9 +872,15 @@
       "responses": {
         "discord": "",
         "socials": "Follow DJ BlakSpryte across Twitch, YouTube, Facebook, Instagram, TikTok and X.",
-        "pokemon": "Join the Discord and become a Pokémon Trainer to catch, battle, trade, and challenge gyms with SpryteAI!"
+        "pokemon": "Join the Discord and become a Pok\u00e9mon Trainer to catch, battle, trade, and challenge gyms with SpryteAI!"
       },
       "pokecord_image_links": true
     }
+  },
+  "overlay": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "public_base_url": "https://overlay.spryteai.cc",
+    "result_display_ms": 4000
   }
 }

@@ -1,6 +1,6 @@
--- SpryteAI PostgreSQL schema
--- Multi-community build. Safe for fresh installs; versioned migrations are also
--- applied automatically by database.py at startup.
+-- SpryteAI clean pre-release schema v8
+-- DESTRUCTIVE bootstrap for a fresh database. No legacy data migration is performed.
+
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,
@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS pokecord_poke_data (
     "battle_hp" INTEGER,
     "status" TEXT,
     "status_turns" INTEGER NOT NULL DEFAULT 0,
+    "friendship" INTEGER NOT NULL DEFAULT 70,
     "attack" INTEGER,
     "defense" INTEGER,
     "sp_attack" INTEGER,
@@ -128,6 +129,7 @@ CREATE TABLE IF NOT EXISTS pokecord_poke_data (
 
 ALTER TABLE pokecord_poke_data ADD COLUMN IF NOT EXISTS "status" TEXT;
 ALTER TABLE pokecord_poke_data ADD COLUMN IF NOT EXISTS "status_turns" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pokecord_poke_data ADD COLUMN IF NOT EXISTS "friendship" INTEGER NOT NULL DEFAULT 70;
 
 CREATE TABLE IF NOT EXISTS pokecord_user_state (
     "ownerid" BIGINT PRIMARY KEY,
@@ -236,6 +238,15 @@ CREATE TABLE IF NOT EXISTS community_link_codes (
 );
 CREATE INDEX IF NOT EXISTS idx_community_link_codes_expiry ON community_link_codes(expires_at);
 
+CREATE TABLE IF NOT EXISTS community_overlay_tokens (
+    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
+    overlay_type TEXT NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    rotated_at TIMESTAMPTZ,
+    PRIMARY KEY (community_id, overlay_type)
+);
+
 CREATE TABLE IF NOT EXISTS community_config_history (
     history_id BIGSERIAL PRIMARY KEY,
     community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
@@ -243,6 +254,8 @@ CREATE TABLE IF NOT EXISTS community_config_history (
     changed_by BIGINT,
     changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+
 
 -- Preserve legacy duplicate rows before enforcing the intended users key.
 CREATE TABLE IF NOT EXISTS users_duplicate_archive (
@@ -355,6 +368,8 @@ WHERE description IS NULL OR description = 'Powered by BlakSpryte';
 UPDATE serverconfig
 SET embed_footer = 'Powered by SpryteAI'
 WHERE embed_footer IS NULL OR embed_footer = 'Powered by BlakSpryte';
+
+
 
 -- Normalize legacy Pokédex arrays and serialized item bags. The old columns are
 -- intentionally retained as rollback snapshots for one transition period, but
@@ -483,6 +498,8 @@ COMMENT ON COLUMN users."pokedex" IS
 COMMENT ON COLUMN users."pokecord_items" IS
     'Legacy item-bag snapshot; normalized source of truth is pokecord_inventory.';
 
+
+
 -- Twitch-only players use negative internal IDs so they can never collide with
 -- positive Discord snowflakes reused as player IDs.
 ALTER SEQUENCE community_player_id_seq
@@ -541,49 +558,344 @@ WITH LOCAL CHECK OPTION;
 COMMENT ON VIEW pokecord_poke_data_scoped IS
     'Community-scoped Pokecord compatibility view. SpryteAI sets spryteai.community_id per request/task.';
 
--- Seed one community per existing Discord guild. SpryteAI's automatic startup
--- path is preferred because it can honor config.guild_id when choosing the
--- legacy home community. This standalone SQL falls back to the lowest guild ID.
-INSERT INTO communities (community_id, slug, name)
-SELECT "ServerID", 'discord-' || "ServerID"::TEXT,
-       COALESCE(NULLIF("ServerName", ''), 'Discord ' || "ServerID"::TEXT)
-FROM serverconfig
-ON CONFLICT (community_id) DO UPDATE
-SET name = CASE WHEN communities.name LIKE 'Discord %' THEN EXCLUDED.name ELSE communities.name END,
-    updated_at = NOW();
 
-INSERT INTO community_discord_guilds (guild_id, community_id, guild_name, is_primary)
-SELECT "ServerID", "ServerID", COALESCE("ServerName", 'Discord ' || "ServerID"::TEXT), TRUE
-FROM serverconfig
-ON CONFLICT (guild_id) DO UPDATE SET guild_name=EXCLUDED.guild_name;
+
+ALTER TABLE pokecord_poke_data
+    ADD COLUMN IF NOT EXISTS "friendship" INTEGER NOT NULL DEFAULT 70;
 
 UPDATE pokecord_poke_data
-SET community_id = COALESCE((SELECT MIN("ServerID") FROM serverconfig), community_id)
-WHERE community_id = 0;
+SET "friendship" = LEAST(255, GREATEST(0, COALESCE("friendship", 70)));
 
-INSERT INTO community_players (community_id, player_id, display_name)
-SELECT cg.community_id, u."UserID", MAX(u."UserName")
-FROM users u JOIN community_discord_guilds cg ON cg.guild_id=u."ServerID"
-GROUP BY cg.community_id, u."UserID"
-ON CONFLICT (community_id, player_id) DO NOTHING;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conrelid = 'pokecord_poke_data'::regclass
+          AND conname = 'ck_pokecord_friendship_range'
+    ) THEN
+        ALTER TABLE pokecord_poke_data
+            ADD CONSTRAINT ck_pokecord_friendship_range
+            CHECK ("friendship" BETWEEN 0 AND 255);
+    END IF;
+END $$;
 
-INSERT INTO community_player_identities
-    (community_id, player_id, platform, platform_user_id, platform_login)
-SELECT cg.community_id, u."UserID", 'discord', u."UserID"::TEXT, MAX(u."UserName")
-FROM users u JOIN community_discord_guilds cg ON cg.guild_id=u."ServerID"
-GROUP BY cg.community_id, u."UserID"
-ON CONFLICT (community_id, platform, platform_user_id) DO NOTHING;
+-- Existing multi-community views were created before friendship existed.
+-- CREATE OR REPLACE appends the new base-table column to the scoped view.
+CREATE OR REPLACE VIEW pokecord_poke_data_scoped AS
+SELECT *
+FROM pokecord_poke_data
+WHERE community_id = NULLIF(current_setting('spryteai.community_id', true), '')::BIGINT
+WITH LOCAL CHECK OPTION;
 
-INSERT INTO schema_migrations(version) VALUES
-('2026-09-11-db-optimization-v1'),
-('2026-09-11-pokecord-normalization-v2'),
-('2026-09-12-multi-community-v3')
+COMMENT ON VIEW pokecord_poke_data_scoped IS
+    'Community-scoped Pokecord compatibility view. SpryteAI sets spryteai.community_id per request/task.';
+
+
+
+CREATE TABLE IF NOT EXISTS community_overlay_tokens (
+    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
+    overlay_type TEXT NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    rotated_at TIMESTAMPTZ,
+    PRIMARY KEY (community_id, overlay_type)
+);
+
+
+CREATE TABLE IF NOT EXISTS community_world_state (
+    community_id BIGINT PRIMARY KEY REFERENCES communities(community_id) ON DELETE CASCADE,
+    region TEXT NOT NULL DEFAULT 'kanto',
+    location TEXT NOT NULL DEFAULT 'route-1',
+    weather TEXT NOT NULL DEFAULT 'clear',
+    day_phase TEXT NOT NULL DEFAULT 'day',
+    season TEXT NOT NULL DEFAULT 'normal',
+    invasion_faction TEXT,
+    invasion_progress INTEGER NOT NULL DEFAULT 0 CHECK (invasion_progress BETWEEN 0 AND 100),
+    research_level INTEGER NOT NULL DEFAULT 1 CHECK (research_level BETWEEN 1 AND 20),
+    research_xp BIGINT NOT NULL DEFAULT 0 CHECK (research_xp >= 0),
+    activity_score BIGINT NOT NULL DEFAULT 0 CHECK (activity_score >= 0),
+    modifiers JSONB NOT NULL DEFAULT '{}'::JSONB,
+    catch_count BIGINT NOT NULL DEFAULT 0 CHECK (catch_count >= 0),
+    battle_count BIGINT NOT NULL DEFAULT 0 CHECK (battle_count >= 0),
+    raid_count BIGINT NOT NULL DEFAULT 0 CHECK (raid_count >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS community_world_events (
+    event_id BIGSERIAL PRIMARY KEY,
+    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    metadata JSONB NOT NULL DEFAULT '{}'::JSONB,
+    starts_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ends_at TIMESTAMPTZ,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_world_events_community_recent
+    ON community_world_events(community_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_world_events_community_active
+    ON community_world_events(community_id, active, starts_at DESC);
+
+CREATE TABLE IF NOT EXISTS pokecord_pokemon_profiles (
+    community_id BIGINT NOT NULL,
+    ownerid BIGINT NOT NULL,
+    uid INTEGER NOT NULL,
+    dex_id INTEGER NOT NULL,
+    species_name TEXT NOT NULL,
+    personality TEXT NOT NULL,
+    temperament TEXT NOT NULL,
+    bond_xp INTEGER NOT NULL DEFAULT 0 CHECK (bond_xp >= 0),
+    bond_level INTEGER NOT NULL DEFAULT 1 CHECK (bond_level BETWEEN 1 AND 10),
+    title TEXT,
+    origin_platform TEXT NOT NULL DEFAULT 'discord',
+    origin_location TEXT,
+    origin_weather TEXT,
+    origin_event TEXT,
+    met_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (community_id, ownerid, uid),
+    FOREIGN KEY (community_id, ownerid, uid)
+        REFERENCES pokecord_poke_data(community_id, "ownerid", "uid") ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_pokemon_profiles_species
+    ON pokecord_pokemon_profiles(community_id, ownerid, dex_id);
+
+CREATE TABLE IF NOT EXISTS pokecord_pokemon_memories (
+    memory_id BIGSERIAL PRIMARY KEY,
+    community_id BIGINT NOT NULL,
+    ownerid BIGINT NOT NULL,
+    uid INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    metadata JSONB NOT NULL DEFAULT '{}'::JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (community_id, ownerid, uid)
+        REFERENCES pokecord_pokemon_profiles(community_id, ownerid, uid) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_pokemon_memories_recent
+    ON pokecord_pokemon_memories(community_id, ownerid, uid, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS pokecord_species_mastery (
+    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
+    player_id BIGINT NOT NULL,
+    dex_id INTEGER NOT NULL,
+    species_name TEXT NOT NULL,
+    catches INTEGER NOT NULL DEFAULT 0 CHECK (catches >= 0),
+    shiny_catches INTEGER NOT NULL DEFAULT 0 CHECK (shiny_catches >= 0),
+    battles INTEGER NOT NULL DEFAULT 0 CHECK (battles >= 0),
+    wins INTEGER NOT NULL DEFAULT 0 CHECK (wins >= 0),
+    gym_wins INTEGER NOT NULL DEFAULT 0 CHECK (gym_wins >= 0),
+    evolutions INTEGER NOT NULL DEFAULT 0 CHECK (evolutions >= 0),
+    raid_wins INTEGER NOT NULL DEFAULT 0 CHECK (raid_wins >= 0),
+    mastery_xp BIGINT NOT NULL DEFAULT 0 CHECK (mastery_xp >= 0),
+    mastery_level INTEGER NOT NULL DEFAULT 1 CHECK (mastery_level BETWEEN 1 AND 10),
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (community_id, player_id, dex_id)
+);
+CREATE INDEX IF NOT EXISTS idx_species_mastery_player_level
+    ON pokecord_species_mastery(community_id, player_id, mastery_level DESC, mastery_xp DESC);
+
+INSERT INTO community_world_state (community_id)
+SELECT community_id FROM communities
+ON CONFLICT (community_id) DO NOTHING;
+
+
+-- SpryteAI Phase 2: community facilities, world materials, and mass outbreaks.
+-- Migration: 2026-09-20-world-facilities-v7
+
+CREATE TABLE IF NOT EXISTS community_facilities (
+    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
+    facility_key TEXT NOT NULL,
+    level INTEGER NOT NULL DEFAULT 1 CHECK (level BETWEEN 1 AND 10),
+    facility_xp BIGINT NOT NULL DEFAULT 0 CHECK (facility_xp >= 0),
+    lifetime_contributions BIGINT NOT NULL DEFAULT 0 CHECK (lifetime_contributions >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (community_id, facility_key)
+);
+
+CREATE TABLE IF NOT EXISTS community_player_resources (
+    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
+    player_id BIGINT NOT NULL,
+    materials BIGINT NOT NULL DEFAULT 0 CHECK (materials >= 0),
+    lifetime_earned BIGINT NOT NULL DEFAULT 0 CHECK (lifetime_earned >= 0),
+    lifetime_spent BIGINT NOT NULL DEFAULT 0 CHECK (lifetime_spent >= 0),
+    last_center_heal_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (community_id, player_id)
+);
+CREATE INDEX IF NOT EXISTS idx_community_player_resources_materials
+    ON community_player_resources (community_id, materials DESC);
+
+CREATE TABLE IF NOT EXISTS community_outbreaks (
+    outbreak_id BIGSERIAL PRIMARY KEY,
+    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
+    dex_id INTEGER NOT NULL CHECK (dex_id > 0),
+    species_name TEXT NOT NULL,
+    encounter_chance DOUBLE PRECISION NOT NULL DEFAULT 0.35 CHECK (encounter_chance BETWEEN 0 AND 1),
+    shiny_multiplier DOUBLE PRECISION NOT NULL DEFAULT 1.5 CHECK (shiny_multiplier >= 0.1),
+    catch_count BIGINT NOT NULL DEFAULT 0 CHECK (catch_count >= 0),
+    trigger_type TEXT NOT NULL DEFAULT 'manual',
+    starts_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ends_at TIMESTAMPTZ NOT NULL,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    metadata JSONB NOT NULL DEFAULT '{}'::JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_community_outbreaks_active
+    ON community_outbreaks (community_id, active, ends_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_community_one_active_outbreak
+    ON community_outbreaks (community_id)
+    WHERE active=TRUE;
+
+INSERT INTO community_facilities (community_id, facility_key)
+SELECT c.community_id, f.facility_key
+FROM communities c
+CROSS JOIN (VALUES
+    ('pokemon-center'),
+    ('poke-mart'),
+    ('research-lab'),
+    ('day-care'),
+    ('safari-zone'),
+    ('battle-tower'),
+    ('community-gym')
+) AS f(facility_key)
+ON CONFLICT (community_id, facility_key) DO NOTHING;
+
+-- Phase 1 milestones are journal entries, not permanent active events.
+UPDATE community_world_events
+SET active=FALSE
+WHERE ends_at IS NULL
+  AND event_type IN (
+      'research-level','discovery','gym-victory','world-shift','encounter-shift',
+      'facility-upgrade','outbreak-ended','outbreak-milestone'
+  );
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version TEXT PRIMARY KEY,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO schema_migrations(version)
+VALUES ('2026-09-20-world-facilities-v7')
 ON CONFLICT (version) DO NOTHING;
 
+ANALYZE community_facilities;
+ANALYZE community_player_resources;
+ANALYZE community_outbreaks;
+
+
+-- ===== Clean pre-release normalization =====
+-- The migration chain above is used only as a convenient source of final DDL.
+-- Remove migration/compatibility artifacts from the actual clean schema.
+DROP TABLE IF EXISTS users_duplicate_archive;
+ALTER TABLE users DROP COLUMN IF EXISTS "pokedex";
+ALTER TABLE users DROP COLUMN IF EXISTS "pokecord_items";
+
+-- Explicit community/player names replace legacy ServerID/UserID names in game data.
+ALTER TABLE pokecord_pokedex RENAME COLUMN "ServerID" TO community_id;
+ALTER TABLE pokecord_pokedex RENAME COLUMN "UserID" TO player_id;
+ALTER TABLE pokecord_inventory RENAME COLUMN "ServerID" TO community_id;
+ALTER TABLE pokecord_inventory RENAME COLUMN "UserID" TO player_id;
+ALTER TABLE pokecord_gym_badges RENAME COLUMN "ServerID" TO community_id;
+ALTER TABLE pokecord_gym_badges RENAME COLUMN "UserID" TO player_id;
+
+-- UID allocation must be scoped by community, not globally by player/Discord id.
+DROP TABLE IF EXISTS pokecord_user_state;
+CREATE TABLE pokecord_user_state (
+    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
+    ownerid BIGINT NOT NULL,
+    next_uid INTEGER NOT NULL DEFAULT 1 CHECK (next_uid >= 1),
+    PRIMARY KEY (community_id, ownerid),
+    FOREIGN KEY (community_id, ownerid)
+        REFERENCES community_players(community_id, player_id) ON DELETE CASCADE
+);
+
+-- Pokémon owner/UID changes during Discord↔Twitch identity merge must
+-- carry their profile and memories with them.
+ALTER TABLE pokecord_pokemon_memories
+    DROP CONSTRAINT IF EXISTS pokecord_pokemon_memories_community_id_ownerid_uid_fkey;
+ALTER TABLE pokecord_pokemon_profiles
+    DROP CONSTRAINT IF EXISTS pokecord_pokemon_profiles_community_id_ownerid_uid_fkey;
+ALTER TABLE pokecord_pokemon_profiles
+    ADD CONSTRAINT fk_pokemon_profile_instance
+    FOREIGN KEY (community_id, ownerid, uid)
+    REFERENCES pokecord_poke_data(community_id, "ownerid", "uid")
+    ON UPDATE CASCADE ON DELETE CASCADE;
+ALTER TABLE pokecord_pokemon_memories
+    ADD CONSTRAINT fk_pokemon_memory_profile
+    FOREIGN KEY (community_id, ownerid, uid)
+    REFERENCES pokecord_pokemon_profiles(community_id, ownerid, uid)
+    ON UPDATE CASCADE ON DELETE CASCADE;
+
+-- Community/player integrity for all normalized game data.
+ALTER TABLE pokecord_poke_data
+    ADD CONSTRAINT fk_pokemon_player
+    FOREIGN KEY (community_id, "ownerid")
+    REFERENCES community_players(community_id, player_id) ON DELETE CASCADE;
+ALTER TABLE pokecord_pokedex
+    ADD CONSTRAINT fk_pokedex_player
+    FOREIGN KEY (community_id, player_id)
+    REFERENCES community_players(community_id, player_id) ON DELETE CASCADE;
+ALTER TABLE pokecord_inventory
+    ADD CONSTRAINT fk_inventory_player
+    FOREIGN KEY (community_id, player_id)
+    REFERENCES community_players(community_id, player_id) ON DELETE CASCADE;
+ALTER TABLE pokecord_gym_badges
+    ADD CONSTRAINT fk_badges_player
+    FOREIGN KEY (community_id, player_id)
+    REFERENCES community_players(community_id, player_id) ON DELETE CASCADE;
+ALTER TABLE pokecord_species_mastery
+    ADD CONSTRAINT fk_mastery_player
+    FOREIGN KEY (community_id, player_id)
+    REFERENCES community_players(community_id, player_id) ON DELETE CASCADE;
+ALTER TABLE community_player_resources
+    ADD CONSTRAINT fk_resources_player
+    FOREIGN KEY (community_id, player_id)
+    REFERENCES community_players(community_id, player_id) ON DELETE CASCADE;
+
+-- Platform-neutral trainer economy used by PokéNav, battling, Gyms, Mart, and future slots.
+CREATE TABLE player_wallets (
+    community_id BIGINT NOT NULL,
+    player_id BIGINT NOT NULL,
+    credits BIGINT NOT NULL DEFAULT 0 CHECK (credits >= 0),
+    lifetime_earned BIGINT NOT NULL DEFAULT 0 CHECK (lifetime_earned >= 0),
+    lifetime_spent BIGINT NOT NULL DEFAULT 0 CHECK (lifetime_spent >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (community_id, player_id),
+    FOREIGN KEY (community_id, player_id)
+        REFERENCES community_players(community_id, player_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_player_wallets_credits
+    ON player_wallets(community_id, credits DESC, player_id);
+
+-- Replace the historical migration ledger with one authoritative schema marker.
+DROP TABLE IF EXISTS schema_migrations;
+CREATE TABLE schema_meta (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    schema_version TEXT NOT NULL,
+    initialized_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO schema_meta(singleton, schema_version)
+VALUES(TRUE, '2026-09-20-clean-v8.1')
+ON CONFLICT(singleton) DO UPDATE
+SET schema_version=EXCLUDED.schema_version, updated_at=NOW();
+
+-- Final indexes with explicit community/player naming.
+CREATE INDEX IF NOT EXISTS idx_pokedex_player ON pokecord_pokedex(community_id, player_id, dex_id);
+CREATE INDEX IF NOT EXISTS idx_inventory_player ON pokecord_inventory(community_id, player_id, item_name) WHERE quantity > 0;
+CREATE INDEX IF NOT EXISTS idx_badges_player ON pokecord_gym_badges(community_id, player_id, region, first_won_at);
+CREATE INDEX IF NOT EXISTS idx_uid_state_player ON pokecord_user_state(community_id, ownerid);
+
 ANALYZE users;
+ANALYZE community_players;
 ANALYZE pokecord_poke_data;
-ANALYZE pokecord_gym_badges;
 ANALYZE pokecord_pokedex;
 ANALYZE pokecord_inventory;
-ANALYZE communities;
-
+ANALYZE pokecord_gym_badges;
+ANALYZE community_world_state;
+ANALYZE community_facilities;
+ANALYZE player_wallets;

@@ -12,7 +12,6 @@ from discord.ext import commands
 
 from config import BRAND_NAME, config
 from services import db
-from utils import helpers
 
 log = logging.getLogger(__name__)
 
@@ -198,8 +197,6 @@ class Invites(commands.Cog):
 
     def _queue_delta(self, guild_id: int, snapshot: InviteSnapshot, old_uses: int, delta: int) -> None:
         now = time.monotonic()
-        # Preserve each observed use separately. This helps when several members
-        # join through the same invite before Discord returns the next event.
         for offset in range(1, max(0, delta) + 1):
             self._pending_attribution[guild_id].append(
                 (
@@ -231,8 +228,6 @@ class Invites(commands.Cog):
 
             previous = self._invite_cache.get(guild.id)
             if previous is None:
-                # Never treat a first snapshot as historical usage. This avoids
-                # attributing an old invite's lifetime use count to a new member.
                 self._invite_cache[guild.id] = fresh
                 return None
 
@@ -242,9 +237,6 @@ class Invites(commands.Cog):
                 if current.uses > old_uses:
                     self._queue_delta(guild.id, current, old_uses, current.uses - old_uses)
 
-            # A max-use invite can disappear immediately after its final use.
-            # Detect only the unambiguous "one use remaining" case to avoid
-            # confusing manual deletions/expiry with a member join.
             for code, old in previous.items():
                 if code in fresh or old.is_vanity or old.max_uses <= 0:
                     continue
@@ -269,7 +261,6 @@ class Invites(commands.Cog):
 
     async def _save_attribution(self, member: discord.Member, invite: InviteSnapshot | None) -> None:
         await self._ensure_schema()
-        # Ensure the normal user row exists before updating InviteCode.
         await db.get_player_postgresData(member, member.guild)
 
         invite_code = invite.code if invite is not None else None
@@ -490,14 +481,19 @@ class Invites(commands.Cog):
                 self._reaction_invite_requests.pop(msg.id, None)
 
     @invites.command(name="refresh", aliases=["init"])
-    @helpers.is_creator()
     async def invite_refresh(self, ctx: commands.Context) -> None:
         """Owner: refresh the invite cache for this server."""
+        if not await self.bot.is_owner(ctx.author):
+            await ctx.send("❌ This command is restricted to the bot owner.")
+            return
+
         ok = await self._prime_guild(ctx.guild)
         if ok:
-            await ctx.send(f"✅ Invite cache refreshed with **{len(self._invite_cache.get(ctx.guild.id, {}))}** invite(s).")
+            await ctx.send(
+                f"✅ Invite cache refreshed with **{len(self._invite_cache.get(ctx.guild.id, {}))}** invite(s)."
+            )
         else:
-            await ctx.send("❌ I couldn't refresh invites. Make sure I have **Manage Server**.", ephemeral=True)
+            await ctx.send("❌ I couldn't refresh invites. Make sure I have **Manage Server**.")
 
     @invites.command(name="leaderboard", aliases=["lead"])
     async def leaderboard(self, ctx: commands.Context, number: int = 10) -> None:

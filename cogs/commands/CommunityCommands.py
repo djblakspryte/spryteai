@@ -850,8 +850,8 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
             return
         cid, _ = await self._activate_guild(interaction.guild)
         record = await db.get_community_record(cid)
-        override = db.json_object(record["config"], field="communities.config") if record else {}
-        features = db.json_object(record["features"], field="communities.features") if record else {}
+        override = dict(record["config"] or {}) if record else {}
+        features = dict(record["features"] or {}) if record else {}
         payload = {
             "community_id": cid,
             "features": features,
@@ -889,7 +889,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
             parsed = value
         cid, _ = await self._activate_guild(interaction.guild)
         record = await db.get_community_record(cid)
-        override = db.json_object(record["config"], field="communities.config") if record else {}
+        override = dict(record["config"] or {}) if record else {}
         self._set_nested(override, path, parsed)
         await db.replace_community_override(cid, override, changed_by=interaction.user.id)
         await self._activate_guild(interaction.guild)
@@ -913,7 +913,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
             return
         cid, _ = await self._activate_guild(interaction.guild)
         record = await db.get_community_record(cid)
-        override = db.json_object(record["config"], field="communities.config") if record else {}
+        override = dict(record["config"] or {}) if record else {}
         if not self._delete_nested(override, path):
             await interaction.response.send_message(f"`{path}` is not overridden for this community.", ephemeral=True)
             return

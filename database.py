@@ -5,6 +5,7 @@ import logging
 import re
 import secrets
 import time
+from pathlib import Path
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from collections.abc import Sequence
@@ -80,618 +81,24 @@ USER_COLUMNS = {
     "list_msg_id", "info_msg_id", "position",
 }
 
-# Keep boot-time DDL cheap and idempotent. Data repair, deduplication, constraints,
-# and performance indexes live in versioned migrations and therefore run once.
-SCHEMA_SQL = r'''
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    version TEXT PRIMARY KEY,
-    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
+# SpryteAI is pre-release: one authoritative schema replaces the historical
+# migration/compatibility chain. The database may be reset while the product is
+# still private, so runtime code targets the clean schema directly.
+CLEAN_SCHEMA_VERSION = "2026-09-20-clean-v8.1"
+CLEAN_SCHEMA_PATH = Path(__file__).resolve().parent / "db" / "schema_v8_clean.sql"
 
-CREATE TABLE IF NOT EXISTS botconfig (
-    blacklist BIGINT[],
-    first_run BOOLEAN DEFAULT FALSE,
-    creator BIGINT,
-    description TEXT DEFAULT 'Powered by SpryteAI'
-);
-
-CREATE TABLE IF NOT EXISTS serverconfig (
-    "ServerID" BIGINT PRIMARY KEY,
-    prefix TEXT NOT NULL DEFAULT '!',
-    first_run SMALLINT DEFAULT 0,
-    "Min_Bet" BIGINT DEFAULT 5,
-    "Mid_Bet" BIGINT DEFAULT 7,
-    "Max_Bet" BIGINT DEFAULT 10,
-    "ContributorRole" BIGINT DEFAULT 0,
-    "ModRole" BIGINT DEFAULT 0,
-    "AdminRole" BIGINT DEFAULT 0,
-    welcome_chan_id BIGINT DEFAULT 0,
-    leave_chan_id BIGINT DEFAULT 0,
-    exp_mult SMALLINT DEFAULT 1,
-    exp_cooldown INTEGER DEFAULT 60,
-    slot_channels BIGINT[],
-    "ServerName" TEXT,
-    levelup_bool SMALLINT DEFAULT 1,
-    embed_footer TEXT DEFAULT 'Powered by SpryteAI',
-    "paymentBool" BOOLEAN DEFAULT TRUE,
-    log_chan_id BIGINT,
-    report_chan_id BIGINT,
-    infrac_chan_id BIGINT,
-    invitemsg_bool SMALLINT,
-    owner BIGINT[]
-);
-
-CREATE TABLE IF NOT EXISTS users (
-    "UserID" BIGINT NOT NULL,
-    "ServerID" BIGINT NOT NULL,
-    "UserName" TEXT,
-    "Experience" BIGINT DEFAULT 0,
-    "ExpLevel" BIGINT DEFAULT 1,
-    "Reputation" BIGINT DEFAULT 0,
-    "ServRank" BIGINT DEFAULT 999999,
-    "Warnings" SMALLINT DEFAULT 0,
-    "Infractions" SMALLINT DEFAULT 0,
-    "Credits" BIGINT DEFAULT 0,
-    "TimesReceived" SMALLINT DEFAULT 0,
-    "TimesTransferred" SMALLINT DEFAULT 0,
-    "InviteCode" TEXT,
-    "LastMessage" BIGINT,
-    "PokeLastMessage" BIGINT,
-    "LastClaimed" BIGINT DEFAULT 158000,
-    "LastReceived" BIGINT DEFAULT 158000,
-    "LastTransferred" BIGINT DEFAULT 158000,
-    "Bot" BOOLEAN,
-    "Claimed" SMALLINT DEFAULT 0,
-    "Invites" INTEGER DEFAULT 0,
-    "Joined" BIGINT,
-    "UserNames" TEXT[],
-    "NickNames" TEXT[],
-    "steamID" BIGINT,
-    PRIMARY KEY ("ServerID", "UserID")
-);
-
-ALTER TABLE users ADD COLUMN IF NOT EXISTS "PokeLastMessage" BIGINT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS "total_pokemon" INTEGER DEFAULT 0;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS "pokedex" TEXT[][];
-ALTER TABLE users ADD COLUMN IF NOT EXISTS "pokecord_items" TEXT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS "list_msg_id" BIGINT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS "info_msg_id" BIGINT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS "position" INTEGER DEFAULT 0;
-
-CREATE TABLE IF NOT EXISTS pokecord_poke_data (
-    "index" INTEGER NOT NULL,
-    "uid" INTEGER NOT NULL,
-    "type" TEXT[] DEFAULT ARRAY[]::TEXT[],
-    "lvl" INTEGER NOT NULL DEFAULT 5,
-    "exp" BIGINT NOT NULL DEFAULT 0,
-    "color" TEXT,
-    "height" INTEGER,
-    "weight" INTEGER,
-    "nature" TEXT,
-    "gender" TEXT,
-    "base_exp" INTEGER,
-    "base_hp" INTEGER,
-    "base_attack" INTEGER,
-    "base_defense" INTEGER,
-    "base_special_attack" INTEGER,
-    "base_special_defense" INTEGER,
-    "base_speed" INTEGER,
-    "hp_iv" INTEGER,
-    "attack_iv" INTEGER,
-    "defense_iv" INTEGER,
-    "special_attack_iv" INTEGER,
-    "special_defense_iv" INTEGER,
-    "speed_iv" INTEGER,
-    "hp" INTEGER,
-    "battle_hp" INTEGER,
-    "status" TEXT,
-    "status_turns" INTEGER NOT NULL DEFAULT 0,
-    "friendship" INTEGER NOT NULL DEFAULT 70,
-    "attack" INTEGER,
-    "defense" INTEGER,
-    "sp_attack" INTEGER,
-    "sp_defense" INTEGER,
-    "speed" INTEGER,
-    "item" TEXT,
-    "selected" BOOLEAN NOT NULL DEFAULT FALSE,
-    "shiny" BOOLEAN NOT NULL DEFAULT FALSE,
-    "lucky" BOOLEAN NOT NULL DEFAULT FALSE,
-    "caughton" TEXT,
-    "ownerid" BIGINT NOT NULL,
-    "originalownerid" TEXT,
-    "moves" TEXT[] DEFAULT ARRAY[]::TEXT[],
-    "name" TEXT NOT NULL,
-    "traded" INTEGER NOT NULL DEFAULT 0,
-    "form" TEXT,
-    "ivpercentage" DOUBLE PRECISION DEFAULT 0,
-    "starred" BOOLEAN NOT NULL DEFAULT FALSE,
-    PRIMARY KEY ("ownerid", "uid")
-);
-
-ALTER TABLE pokecord_poke_data ADD COLUMN IF NOT EXISTS "status" TEXT;
-ALTER TABLE pokecord_poke_data ADD COLUMN IF NOT EXISTS "status_turns" INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE pokecord_poke_data ADD COLUMN IF NOT EXISTS "friendship" INTEGER NOT NULL DEFAULT 70;
-
-CREATE TABLE IF NOT EXISTS pokecord_user_state (
-    "ownerid" BIGINT PRIMARY KEY,
-    "next_uid" INTEGER NOT NULL DEFAULT 1 CHECK ("next_uid" >= 1)
-);
-
-CREATE TABLE IF NOT EXISTS pokecord_pokedex (
-    "ServerID" BIGINT NOT NULL,
-    "UserID" BIGINT NOT NULL,
-    dex_id INTEGER NOT NULL CHECK (dex_id > 0),
-    name TEXT NOT NULL,
-    first_caught_at BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY ("ServerID", "UserID", dex_id)
-);
-
-CREATE TABLE IF NOT EXISTS pokecord_inventory (
-    "ServerID" BIGINT NOT NULL,
-    "UserID" BIGINT NOT NULL,
-    item_name TEXT NOT NULL,
-    quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
-    item_api_id INTEGER,
-    purchase_cost INTEGER,
-    sprite_url TEXT,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY ("ServerID", "UserID", item_name)
-);
-
-CREATE TABLE IF NOT EXISTS pokecord_gym_badges (
-    "ServerID" BIGINT NOT NULL,
-    "UserID" BIGINT NOT NULL,
-    region TEXT NOT NULL,
-    leader TEXT NOT NULL,
-    badge TEXT NOT NULL,
-    wins INTEGER NOT NULL DEFAULT 1,
-    first_won_at BIGINT NOT NULL,
-    last_won_at BIGINT NOT NULL,
-    PRIMARY KEY ("ServerID", "UserID", region, leader)
-);
-
-CREATE SEQUENCE IF NOT EXISTS community_player_id_seq
-    START WITH -1 INCREMENT BY -1 MINVALUE -9223372036854775808 MAXVALUE -1;
-
-CREATE TABLE IF NOT EXISTS communities (
-    community_id BIGINT PRIMARY KEY,
-    slug TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL,
-    owner_discord_user_id BIGINT,
-    config JSONB NOT NULL DEFAULT '{}'::JSONB,
-    features JSONB NOT NULL DEFAULT '{"pokecord": true, "twitch": true, "streaming": true}'::JSONB,
-    enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS community_discord_guilds (
-    guild_id BIGINT PRIMARY KEY,
-    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
-    guild_name TEXT,
-    is_primary BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_community_discord_guilds_community
-    ON community_discord_guilds(community_id);
-
-CREATE TABLE IF NOT EXISTS community_twitch_channels (
-    community_id BIGINT PRIMARY KEY REFERENCES communities(community_id) ON DELETE CASCADE,
-    broadcaster_user_id TEXT NOT NULL UNIQUE,
-    broadcaster_login TEXT NOT NULL,
-    broadcaster_display_name TEXT,
-    oauth_account TEXT NOT NULL UNIQUE,
-    enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    linked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS community_players (
-    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
-    player_id BIGINT NOT NULL DEFAULT nextval('community_player_id_seq'),
-    display_name TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (community_id, player_id)
-);
-
-CREATE TABLE IF NOT EXISTS community_player_identities (
-    community_id BIGINT NOT NULL,
-    player_id BIGINT NOT NULL,
-    platform TEXT NOT NULL CHECK (platform IN ('discord', 'twitch')),
-    platform_user_id TEXT NOT NULL,
-    platform_login TEXT,
-    linked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (community_id, platform, platform_user_id),
-    UNIQUE (community_id, player_id, platform),
-    FOREIGN KEY (community_id, player_id)
-        REFERENCES community_players(community_id, player_id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_community_player_identities_player
-    ON community_player_identities(community_id, player_id);
-
-CREATE TABLE IF NOT EXISTS community_link_codes (
-    code TEXT PRIMARY KEY,
-    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
-    discord_user_id BIGINT NOT NULL,
-    expires_at TIMESTAMPTZ NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_community_link_codes_expiry ON community_link_codes(expires_at);
-
-CREATE TABLE IF NOT EXISTS community_overlay_tokens (
-    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
-    overlay_type TEXT NOT NULL,
-    token TEXT NOT NULL UNIQUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    rotated_at TIMESTAMPTZ,
-    PRIMARY KEY (community_id, overlay_type)
-);
-
-CREATE TABLE IF NOT EXISTS community_config_history (
-    history_id BIGSERIAL PRIMARY KEY,
-    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
-    config JSONB NOT NULL,
-    changed_by BIGINT,
-    changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-'''
-
-OPTIMIZATION_MIGRATION_SQL = r'''
--- Preserve legacy duplicate rows before enforcing the intended users key.
-CREATE TABLE IF NOT EXISTS users_duplicate_archive (
-    archive_id BIGSERIAL PRIMARY KEY,
-    archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    row_data JSONB NOT NULL
-);
-
-WITH ranked AS (
-    SELECT ctid AS row_ctid, u.*,
-           ROW_NUMBER() OVER (
-               PARTITION BY "ServerID", "UserID"
-               ORDER BY ctid DESC
-           ) AS duplicate_rank
-    FROM users AS u
-), archived AS (
-    INSERT INTO users_duplicate_archive (row_data)
-    SELECT to_jsonb(r) - 'row_ctid' - 'duplicate_rank'
-    FROM ranked AS r
-    WHERE r.duplicate_rank > 1
-    RETURNING 1
-)
-DELETE FROM users AS u
-USING ranked AS r
-WHERE u.ctid = r.row_ctid
-  AND r.duplicate_rank > 1;
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_constraint AS c
-        WHERE c.conrelid = 'users'::regclass
-          AND c.contype IN ('p', 'u')
-          AND (
-              SELECT ARRAY_AGG(a.attname ORDER BY k.ordinality)
-              FROM UNNEST(c.conkey) WITH ORDINALITY AS k(attnum, ordinality)
-              JOIN pg_attribute AS a
-                ON a.attrelid = c.conrelid AND a.attnum = k.attnum
-          ) = ARRAY['ServerID', 'UserID']::NAME[]
-    ) THEN
-        ALTER TABLE users
-            ADD CONSTRAINT users_server_user_key UNIQUE ("ServerID", "UserID");
-    END IF;
-END $$;
-
--- Seed a global per-trainer UID allocator from the collection itself. The
--- legacy counter lived in the per-guild users row, even though Pokémon are
--- globally keyed by ownerid; that could collide when one user caught in two guilds.
-INSERT INTO pokecord_user_state ("ownerid", "next_uid")
-SELECT "ownerid", COALESCE(MAX("uid"), 0) + 1
-FROM pokecord_poke_data
-GROUP BY "ownerid"
-ON CONFLICT ("ownerid") DO UPDATE
-SET "next_uid" = GREATEST(pokecord_user_state."next_uid", EXCLUDED."next_uid");
-
--- Legacy HP rows used NULL to mean full health. Materialize that once rather
--- than scanning the whole Pokémon table every process restart.
-UPDATE pokecord_poke_data
-SET "battle_hp" = "hp"
-WHERE "battle_hp" IS NULL;
-
--- A trainer should have at most one selected Pokémon. Preserve the newest UID
--- if legacy data contains more than one, then enforce it at the index level.
-WITH selected_ranked AS (
-    SELECT ctid,
-           ROW_NUMBER() OVER (PARTITION BY "ownerid" ORDER BY "uid" DESC) AS rn
-    FROM pokecord_poke_data
-    WHERE "selected" IS TRUE
-)
-UPDATE pokecord_poke_data AS p
-SET "selected" = FALSE
-FROM selected_ranked AS r
-WHERE p.ctid = r.ctid
-  AND r.rn > 1;
-
-DROP INDEX IF EXISTS idx_pokecord_owner_selected;
-
-CREATE UNIQUE INDEX IF NOT EXISTS uq_pokecord_one_selected_per_owner
-    ON pokecord_poke_data ("ownerid")
-    WHERE "selected" IS TRUE;
-
-CREATE INDEX IF NOT EXISTS idx_pokecord_owner_collection_order
-    ON pokecord_poke_data ("ownerid", "selected" DESC, "starred" DESC, "uid" DESC);
-
-CREATE INDEX IF NOT EXISTS idx_pokecord_owner_name
-    ON pokecord_poke_data ("ownerid", "name");
-
-CREATE INDEX IF NOT EXISTS idx_users_xp_leaderboard
-    ON users ("ServerID", "ExpLevel" DESC, "Experience" DESC, "UserID")
-    WHERE "Bot" IS NOT TRUE;
-
-CREATE INDEX IF NOT EXISTS idx_users_credits_leaderboard
-    ON users ("ServerID", "Credits" DESC, "UserID")
-    WHERE "Bot" IS NOT TRUE;
-
-DROP INDEX IF EXISTS idx_pokecord_gym_badges_user;
-CREATE INDEX IF NOT EXISTS idx_pokecord_gym_badges_user_region_won
-    ON pokecord_gym_badges ("ServerID", "UserID", region, first_won_at);
-
--- These two tables are update-heavy (XP, credits, battle state). Leaving a
--- little page room improves HOT-update opportunities and reduces page splits.
-ALTER TABLE users SET (fillfactor = 90);
-ALTER TABLE pokecord_poke_data SET (fillfactor = 90);
-
-UPDATE botconfig
-SET description = 'Powered by SpryteAI'
-WHERE description IS NULL OR description = 'Powered by BlakSpryte';
-
-UPDATE serverconfig
-SET embed_footer = 'Powered by SpryteAI'
-WHERE embed_footer IS NULL OR embed_footer = 'Powered by BlakSpryte';
-'''
-
-NORMALIZE_POKECORD_MIGRATION_SQL = r'''
--- Normalize legacy Pokédex arrays and serialized item bags. The old columns are
--- intentionally retained as rollback snapshots for one transition period, but
--- SpryteAI no longer reads or writes them after this migration.
-CREATE TABLE IF NOT EXISTS pokecord_pokedex (
-    "ServerID" BIGINT NOT NULL,
-    "UserID" BIGINT NOT NULL,
-    dex_id INTEGER NOT NULL CHECK (dex_id > 0),
-    name TEXT NOT NULL,
-    first_caught_at BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY ("ServerID", "UserID", dex_id)
-);
-
-CREATE TABLE IF NOT EXISTS pokecord_inventory (
-    "ServerID" BIGINT NOT NULL,
-    "UserID" BIGINT NOT NULL,
-    item_name TEXT NOT NULL,
-    quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
-    item_api_id INTEGER,
-    purchase_cost INTEGER,
-    sprite_url TEXT,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY ("ServerID", "UserID", item_name)
-);
-
--- Legacy Pokédex rows are TEXT[][] pairs: [dex id, species name]. Preserve
--- server-local completion semantics exactly as the old users row did.
-WITH legacy_dex AS (
-    SELECT
-        u."ServerID",
-        u."UserID",
-        ((u."pokedex")[s.i][1])::INTEGER AS dex_id,
-        COALESCE(NULLIF(TRIM((u."pokedex")[s.i][2]), ''), 'unknown') AS name
-    FROM users AS u
-    CROSS JOIN LATERAL generate_subscripts(u."pokedex", 1) AS s(i)
-    WHERE u."pokedex" IS NOT NULL
-      AND (u."pokedex")[s.i][1] ~ '^[0-9]+$'
-      AND ((u."pokedex")[s.i][1])::INTEGER > 0
-), grouped_dex AS (
-    SELECT "ServerID", "UserID", dex_id, MAX(name) AS name
-    FROM legacy_dex
-    GROUP BY "ServerID", "UserID", dex_id
-)
-INSERT INTO pokecord_pokedex ("ServerID", "UserID", dex_id, name, first_caught_at)
-SELECT "ServerID", "UserID", dex_id, name, 0
-FROM grouped_dex
-ON CONFLICT ("ServerID", "UserID", dex_id) DO UPDATE
-SET name = EXCLUDED.name;
-
--- Convert serialized JSON bags safely. Bad legacy JSON is ignored rather than
--- blocking bot startup; the untouched users.pokecord_items value remains as a
--- recovery snapshot if manual repair is ever needed.
-CREATE OR REPLACE FUNCTION spryteai_try_jsonb(value TEXT)
-RETURNS JSONB
-LANGUAGE plpgsql
-IMMUTABLE
-AS $$
-BEGIN
-    IF value IS NULL OR BTRIM(value) = '' THEN
-        RETURN NULL;
-    END IF;
-    RETURN value::JSONB;
-EXCEPTION WHEN OTHERS THEN
-    RETURN NULL;
-END;
-$$;
-
-WITH raw_items AS (
-    SELECT
-        u."ServerID",
-        u."UserID",
-        LOWER(REPLACE(TRIM(COALESCE(NULLIF(e.value->>'name', ''), e.key)), ' ', '-')) AS item_name,
-        CASE
-            WHEN COALESCE(e.value->>'total', '') ~ '^[0-9]+$' THEN (e.value->>'total')::INTEGER
-            ELSE 0
-        END AS quantity,
-        CASE
-            WHEN COALESCE(e.value->>'id', '') ~ '^[0-9]+$' THEN (e.value->>'id')::INTEGER
-            ELSE NULL
-        END AS item_api_id,
-        CASE
-            WHEN COALESCE(e.value->>'cost', '') ~ '^[0-9]+$' THEN (e.value->>'cost')::INTEGER
-            ELSE NULL
-        END AS purchase_cost,
-        NULLIF(e.value->>'sprite', '') AS sprite_url
-    FROM users AS u
-    CROSS JOIN LATERAL (
-        SELECT spryteai_try_jsonb(u."pokecord_items") AS bag
-    ) AS parsed
-    CROSS JOIN LATERAL jsonb_each(
-        CASE WHEN jsonb_typeof(parsed.bag) = 'object' THEN parsed.bag ELSE '{}'::JSONB END
-    ) AS e(key, value)
-    WHERE jsonb_typeof(e.value) = 'object'
-), grouped AS (
-    SELECT
-        "ServerID",
-        "UserID",
-        item_name,
-        SUM(quantity)::INTEGER AS quantity,
-        MAX(item_api_id) AS item_api_id,
-        MAX(purchase_cost) AS purchase_cost,
-        MAX(sprite_url) AS sprite_url
-    FROM raw_items
-    WHERE item_name <> '' AND quantity > 0
-    GROUP BY "ServerID", "UserID", item_name
-)
-INSERT INTO pokecord_inventory (
-    "ServerID", "UserID", item_name, quantity,
-    item_api_id, purchase_cost, sprite_url
-)
-SELECT
-    "ServerID", "UserID", item_name, quantity,
-    item_api_id, purchase_cost, sprite_url
-FROM grouped
-ON CONFLICT ("ServerID", "UserID", item_name) DO UPDATE
-SET quantity = GREATEST(pokecord_inventory.quantity, EXCLUDED.quantity),
-    item_api_id = COALESCE(EXCLUDED.item_api_id, pokecord_inventory.item_api_id),
-    purchase_cost = COALESCE(EXCLUDED.purchase_cost, pokecord_inventory.purchase_cost),
-    sprite_url = COALESCE(EXCLUDED.sprite_url, pokecord_inventory.sprite_url),
-    updated_at = NOW();
-
-DROP FUNCTION IF EXISTS spryteai_try_jsonb(TEXT);
-
-COMMENT ON COLUMN users."pokedex" IS
-    'Legacy Pokédex snapshot; normalized source of truth is pokecord_pokedex.';
-COMMENT ON COLUMN users."pokecord_items" IS
-    'Legacy item-bag snapshot; normalized source of truth is pokecord_inventory.';
-'''
-
-MULTI_COMMUNITY_MIGRATION_SQL = r'''
--- Twitch-only players use negative internal IDs so they can never collide with
--- positive Discord snowflakes reused as player IDs.
-ALTER SEQUENCE community_player_id_seq
-    INCREMENT BY -1 MINVALUE -9223372036854775808 MAXVALUE -1 RESTART WITH -1;
-
-ALTER TABLE pokecord_poke_data ADD COLUMN IF NOT EXISTS community_id BIGINT;
-
-UPDATE pokecord_poke_data
-SET community_id = 0
-WHERE community_id IS NULL;
-
-ALTER TABLE pokecord_poke_data ALTER COLUMN community_id SET NOT NULL;
-ALTER TABLE pokecord_poke_data
-    ALTER COLUMN community_id SET DEFAULT NULLIF(current_setting('spryteai.community_id', true), '')::BIGINT;
-
-DO $$
-DECLARE
-    pk_name TEXT;
-BEGIN
-    SELECT c.conname INTO pk_name
-    FROM pg_constraint c
-    WHERE c.conrelid = 'pokecord_poke_data'::regclass AND c.contype = 'p'
-    LIMIT 1;
-    IF pk_name IS NOT NULL THEN
-        EXECUTE format('ALTER TABLE pokecord_poke_data DROP CONSTRAINT %I', pk_name);
-    END IF;
-END $$;
-
-ALTER TABLE pokecord_poke_data
-    ADD CONSTRAINT pokecord_poke_data_pkey PRIMARY KEY (community_id, "ownerid", "uid");
-
-CREATE INDEX IF NOT EXISTS idx_pokecord_community_owner
-    ON pokecord_poke_data(community_id, "ownerid", "uid");
-CREATE INDEX IF NOT EXISTS idx_pokecord_community_selected
-    ON pokecord_poke_data(community_id, "ownerid", "selected") WHERE "selected" = TRUE;
-CREATE INDEX IF NOT EXISTS idx_pokecord_community_name
-    ON pokecord_poke_data(community_id, "ownerid", LOWER("name"));
-
--- v1 enforced selected Pokémon globally by Discord owner id.  Once the same
--- person can play in several communities, selection must be isolated too.
-DROP INDEX IF EXISTS uq_pokecord_one_selected_per_owner;
-DROP INDEX IF EXISTS idx_pokecord_owner_collection_order;
-DROP INDEX IF EXISTS idx_pokecord_owner_name;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_pokecord_one_selected_per_community_owner
-    ON pokecord_poke_data(community_id, "ownerid")
-    WHERE "selected" IS TRUE;
-CREATE INDEX IF NOT EXISTS idx_pokecord_community_collection_order
-    ON pokecord_poke_data(community_id, "ownerid", "selected" DESC, "starred" DESC, "uid" DESC);
-
-CREATE OR REPLACE VIEW pokecord_poke_data_scoped AS
-SELECT *
-FROM pokecord_poke_data
-WHERE community_id = NULLIF(current_setting('spryteai.community_id', true), '')::BIGINT
-WITH LOCAL CHECK OPTION;
-
-COMMENT ON VIEW pokecord_poke_data_scoped IS
-    'Community-scoped Pokecord compatibility view. SpryteAI sets spryteai.community_id per request/task.';
-'''
-
-POKECORD_EVOLUTION_MIGRATION_SQL = r'''
-ALTER TABLE pokecord_poke_data
-    ADD COLUMN IF NOT EXISTS "friendship" INTEGER NOT NULL DEFAULT 70;
-
-UPDATE pokecord_poke_data
-SET "friendship" = LEAST(255, GREATEST(0, COALESCE("friendship", 70)));
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_constraint
-        WHERE conrelid = 'pokecord_poke_data'::regclass
-          AND conname = 'ck_pokecord_friendship_range'
-    ) THEN
-        ALTER TABLE pokecord_poke_data
-            ADD CONSTRAINT ck_pokecord_friendship_range
-            CHECK ("friendship" BETWEEN 0 AND 255);
-    END IF;
-END $$;
-
--- Existing multi-community views were created before friendship existed.
--- CREATE OR REPLACE appends the new base-table column to the scoped view.
-CREATE OR REPLACE VIEW pokecord_poke_data_scoped AS
-SELECT *
-FROM pokecord_poke_data
-WHERE community_id = NULLIF(current_setting('spryteai.community_id', true), '')::BIGINT
-WITH LOCAL CHECK OPTION;
-
-COMMENT ON VIEW pokecord_poke_data_scoped IS
-    'Community-scoped Pokecord compatibility view. SpryteAI sets spryteai.community_id per request/task.';
-'''
-
-
-OVERLAY_TOKENS_MIGRATION_SQL = r'''
-CREATE TABLE IF NOT EXISTS community_overlay_tokens (
-    community_id BIGINT NOT NULL REFERENCES communities(community_id) ON DELETE CASCADE,
-    overlay_type TEXT NOT NULL,
-    token TEXT NOT NULL UNIQUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    rotated_at TIMESTAMPTZ,
-    PRIMARY KEY (community_id, overlay_type)
-);
-'''
-
-
-MIGRATIONS: tuple[tuple[str, str], ...] = (
-    ("2026-09-11-db-optimization-v1", OPTIMIZATION_MIGRATION_SQL),
-    ("2026-09-11-pokecord-normalization-v2", NORMALIZE_POKECORD_MIGRATION_SQL),
-    ("2026-09-12-multi-community-v3", MULTI_COMMUNITY_MIGRATION_SQL),
-    ("2026-09-13-pokecord-evolution-v4", POKECORD_EVOLUTION_MIGRATION_SQL),
-    ("2026-09-13-overlay-tokens-v5", OVERLAY_TOKENS_MIGRATION_SQL),
+# A version marker alone is not enough to prove the database is usable. These
+# relations are required by active SpryteAI systems and are validated on every
+# startup so an interrupted/older bootstrap cannot masquerade as a healthy
+# clean schema.
+REQUIRED_SCHEMA_RELATIONS = (
+    "community_players",
+    "player_wallets",
+    "pokecord_poke_data",
+    "pokecord_pokedex",
+    "pokecord_inventory",
+    "community_world_state",
+    "community_facilities",
 )
 
 
@@ -748,6 +155,7 @@ class Database:
         database = require_config(("database", "database"), label="DATABASE_NAME")
         user = require_config(("database", "user"), label="DATABASE_USER")
         password = require_config(("database", "password"), label="DATABASE_PASSWORD")
+        port = int(db_config.get("port", 5432) or 5432)
 
         min_size = max(1, int(db_config.get("pool_min_size", 1)))
         max_size = max(min_size, int(db_config.get("pool_size", 10)))
@@ -758,6 +166,7 @@ class Database:
 
         pool_kwargs = dict(
             host=host,
+            port=port,
             user=user,
             password=password,
             database=database,
@@ -773,7 +182,7 @@ class Database:
         try:
             self._pool = await asyncpg.create_pool(**pool_kwargs)
         except asyncpg.InvalidCatalogNameError:
-            await self._create_or_migrate_database(host, database, user, password)
+            await self._create_database(host, port, database, user, password)
             self._pool = await asyncpg.create_pool(**pool_kwargs)
 
         await self.ensure_schema()
@@ -785,56 +194,24 @@ class Database:
             statement_cache_size,
         )
 
-    async def _create_or_migrate_database(self, host: str, database: str, user: str, password: str) -> None:
+    async def _create_database(self, host: str, port: int, database: str, user: str, password: str) -> None:
         if not _IDENTIFIER_RE.fullmatch(str(database)) or not _IDENTIFIER_RE.fullmatch(str(user)):
             raise RuntimeError("Database name and user must be simple PostgreSQL identifiers for auto-creation")
 
-        legacy_database = str(config.get("database", {}).get("legacy_database", "") or "").strip()
-        if legacy_database and not _IDENTIFIER_RE.fullmatch(legacy_database):
-            raise RuntimeError("Legacy database name must be a simple PostgreSQL identifier")
-
         connection = await asyncpg.connect(
             host=host,
+            port=port,
             user=user,
             password=password,
             database="postgres",
             server_settings={"application_name": "SpryteAI-database-bootstrap"},
         )
         try:
-            target_exists = await connection.fetchval(
+            exists = await connection.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", database
             )
-            if target_exists:
+            if exists:
                 return
-
-            legacy_exists = False
-            if legacy_database and legacy_database != database:
-                legacy_exists = await connection.fetchval(
-                    "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", legacy_database
-                )
-
-            if legacy_exists:
-                log.warning(
-                    "Target database %s is missing; migrating existing database %s",
-                    database,
-                    legacy_database,
-                )
-                try:
-                    await connection.execute(
-                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                        "WHERE datname = $1 AND pid <> pg_backend_pid()",
-                        legacy_database,
-                    )
-                    await connection.execute(f'ALTER DATABASE "{legacy_database}" RENAME TO "{database}"')
-                    log.info("Renamed PostgreSQL database %s to %s", legacy_database, database)
-                    return
-                except asyncpg.PostgresError as exc:
-                    raise RuntimeError(
-                        f"Could not rename PostgreSQL database {legacy_database!r} to {database!r}. "
-                        "Run db/migrate_database_to_spryteai.sql while connected to the postgres maintenance database, "
-                        "then restart SpryteAI."
-                    ) from exc
-
             log.warning("Database %s does not exist; attempting to create it", database)
             await connection.execute(f'CREATE DATABASE "{database}" WITH OWNER = "{user}"')
         finally:
@@ -847,30 +224,105 @@ class Database:
             self.invalidate_config_cache()
             log.info("PostgreSQL connection pool closed")
 
+    async def _install_clean_schema(
+        self,
+        connection: asyncpg.Connection,
+        schema_sql: str,
+        *,
+        reason: str,
+    ) -> None:
+        """Destructively install the authoritative pre-release schema.
+
+        SpryteAI is still pre-release and has no production users.  A schema
+        without the clean-v8 marker, or a marker for another version, is
+        intentionally replaced instead of being migrated through the historic
+        Pokecord compatibility chain.
+        """
+        log.warning("Resetting SpryteAI public schema to %s (%s)", CLEAN_SCHEMA_VERSION, reason)
+        await connection.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        await connection.execute("CREATE SCHEMA public")
+        await connection.execute(schema_sql)
+
+        installed = await connection.fetchval(
+            "SELECT schema_version FROM public.schema_meta WHERE singleton=TRUE"
+        )
+        if str(installed or "") != CLEAN_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Clean schema installation did not produce {CLEAN_SCHEMA_VERSION!r}; "
+                f"database reported {installed!r}"
+            )
+
+        missing = []
+        for relation in REQUIRED_SCHEMA_RELATIONS:
+            exists = await connection.fetchval(
+                "SELECT to_regclass($1) IS NOT NULL", f"public.{relation}"
+            )
+            if not exists:
+                missing.append(relation)
+        if missing:
+            raise RuntimeError(
+                "Clean schema installation is incomplete; missing required relation(s): "
+                + ", ".join(missing)
+            )
+
     async def ensure_schema(self) -> None:
-        migration_applied = False
+        if not CLEAN_SCHEMA_PATH.exists():
+            raise RuntimeError(f"Missing clean database schema: {CLEAN_SCHEMA_PATH}")
+
+        schema_sql = CLEAN_SCHEMA_PATH.read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
-            # Serialize schema work if more than one SpryteAI process starts at once.
             async with connection.transaction():
                 await connection.execute("SELECT pg_advisory_xact_lock($1)", _SCHEMA_LOCK_KEY)
-                await connection.execute(SCHEMA_SQL)
 
-                cooldown_type = await connection.fetchval(
-                    """
-                    SELECT data_type
-                    FROM information_schema.columns
-                    WHERE table_schema = current_schema()
-                      AND table_name = 'serverconfig'
-                      AND column_name = 'exp_cooldown'
-                    """
+                meta_exists = bool(
+                    await connection.fetchval(
+                        "SELECT to_regclass('public.schema_meta') IS NOT NULL"
+                    )
                 )
-                if cooldown_type == "smallint":
-                    await connection.execute(
-                        """
-                        ALTER TABLE serverconfig
-                        ALTER COLUMN exp_cooldown TYPE INTEGER
-                        USING exp_cooldown::INTEGER
-                        """
+                current = None
+                if meta_exists:
+                    current = await connection.fetchval(
+                        "SELECT schema_version FROM public.schema_meta WHERE singleton=TRUE"
+                    )
+
+                missing_relations = []
+                if str(current or "") == CLEAN_SCHEMA_VERSION:
+                    for relation in REQUIRED_SCHEMA_RELATIONS:
+                        exists = await connection.fetchval(
+                            "SELECT to_regclass($1) IS NOT NULL", f"public.{relation}"
+                        )
+                        if not exists:
+                            missing_relations.append(relation)
+
+                if str(current or "") != CLEAN_SCHEMA_VERSION or missing_relations:
+                    if missing_relations:
+                        reason = (
+                            f"schema marker {current!r} is present but required relation(s) "
+                            f"are missing: {', '.join(missing_relations)}"
+                        )
+                    elif current is None:
+                        public_table_count = int(
+                            await connection.fetchval(
+                                """
+                                SELECT COUNT(*)
+                                FROM pg_catalog.pg_tables
+                                WHERE schemaname = 'public'
+                                """
+                            )
+                            or 0
+                        )
+                        reason = (
+                            "fresh database"
+                            if public_table_count == 0
+                            else f"unmarked/legacy schema with {public_table_count} public tables"
+                        )
+                    else:
+                        reason = f"schema version {current!r} does not match {CLEAN_SCHEMA_VERSION!r}"
+
+                    await self._install_clean_schema(
+                        connection,
+                        schema_sql,
+                        reason=reason,
                     )
 
                 await connection.execute(
@@ -881,31 +333,7 @@ class Database:
                     """
                 )
 
-                for version, sql in MIGRATIONS:
-                    applied = await connection.fetchval(
-                        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)",
-                        version,
-                    )
-                    if applied:
-                        continue
-                    log.info("Applying database migration %s", version)
-                    await connection.execute(sql)
-                    await connection.execute(
-                        "INSERT INTO schema_migrations (version) VALUES ($1)",
-                        version,
-                    )
-                    migration_applied = True
-
             await self._bootstrap_communities(connection)
-
-            # Refresh planner statistics only after a migration changed physical
-            # structures/data. ANALYZE is inexpensive compared with VACUUM and
-            # avoids forcing a full maintenance operation on every boot.
-            if migration_applied:
-                await connection.execute(
-                    "ANALYZE users; ANALYZE pokecord_poke_data; ANALYZE pokecord_gym_badges; "
-                    "ANALYZE pokecord_pokedex; ANALYZE pokecord_inventory;"
-                )
 
         self.invalidate_config_cache()
 
@@ -942,18 +370,9 @@ class Database:
                 guild_id, name,
             )
 
-        # Preserve the old single-community Pokémon collection by attaching it
-        # to the original/oldest Discord community.
-        default_community = configured_guild or (int(rows[0]["ServerID"]) if rows else 0)
-        if default_community:
-            await connection.execute(
-                'UPDATE pokecord_poke_data SET community_id=$1 WHERE community_id=0',
-                default_community,
-            )
-
-        # Seed Discord player identities from existing guild user rows. Discord
-        # snowflakes are intentionally reused as the canonical player id so the
-        # legacy Pokecord ownerid remains valid without renumbering Pokémon.
+        # Seed platform identities from Discord member rows already known to
+        # SpryteAI. Discord snowflakes are reused as the player's positive ID;
+        # Twitch-only players use the negative sequence created by the schema.
         await connection.execute(
             """
             INSERT INTO community_players (community_id, player_id, display_name)
@@ -1362,57 +781,139 @@ class Database:
         # Pokédex: union entries, preserving earliest catch timestamp.
         await connection.execute(
             """
-            INSERT INTO pokecord_pokedex ("ServerID","UserID",dex_id,name,first_caught_at)
-            SELECT $1,$3,dex_id,name,first_caught_at FROM pokecord_pokedex WHERE "ServerID"=$1 AND "UserID"=$2
-            ON CONFLICT ("ServerID","UserID",dex_id) DO UPDATE
+            INSERT INTO pokecord_pokedex (community_id,player_id,dex_id,name,first_caught_at)
+            SELECT $1,$3,dex_id,name,first_caught_at FROM pokecord_pokedex WHERE community_id=$1 AND player_id=$2
+            ON CONFLICT (community_id,player_id,dex_id) DO UPDATE
             SET first_caught_at=LEAST(pokecord_pokedex.first_caught_at,EXCLUDED.first_caught_at), name=EXCLUDED.name
             """, community_id, source_player, target_player,
         )
-        await connection.execute('DELETE FROM pokecord_pokedex WHERE "ServerID"=$1 AND "UserID"=$2', community_id, source_player)
+        await connection.execute('DELETE FROM pokecord_pokedex WHERE community_id=$1 AND player_id=$2', community_id, source_player)
         # Inventory: sum quantities.
         await connection.execute(
             """
-            INSERT INTO pokecord_inventory ("ServerID","UserID",item_name,quantity,item_api_id,purchase_cost,sprite_url)
+            INSERT INTO pokecord_inventory (community_id,player_id,item_name,quantity,item_api_id,purchase_cost,sprite_url)
             SELECT $1,$3,item_name,quantity,item_api_id,purchase_cost,sprite_url
-            FROM pokecord_inventory WHERE "ServerID"=$1 AND "UserID"=$2
-            ON CONFLICT ("ServerID","UserID",item_name) DO UPDATE
+            FROM pokecord_inventory WHERE community_id=$1 AND player_id=$2
+            ON CONFLICT (community_id,player_id,item_name) DO UPDATE
             SET quantity=pokecord_inventory.quantity+EXCLUDED.quantity, updated_at=NOW()
             """, community_id, source_player, target_player,
         )
-        await connection.execute('DELETE FROM pokecord_inventory WHERE "ServerID"=$1 AND "UserID"=$2', community_id, source_player)
+        await connection.execute('DELETE FROM pokecord_inventory WHERE community_id=$1 AND player_id=$2', community_id, source_player)
         # Badges: keep highest win count and earliest first win.
         await connection.execute(
             """
-            INSERT INTO pokecord_gym_badges ("ServerID","UserID",region,leader,badge,wins,first_won_at,last_won_at)
+            INSERT INTO pokecord_gym_badges (community_id,player_id,region,leader,badge,wins,first_won_at,last_won_at)
             SELECT $1,$3,region,leader,badge,wins,first_won_at,last_won_at
-            FROM pokecord_gym_badges WHERE "ServerID"=$1 AND "UserID"=$2
-            ON CONFLICT ("ServerID","UserID",region,leader) DO UPDATE
+            FROM pokecord_gym_badges WHERE community_id=$1 AND player_id=$2
+            ON CONFLICT (community_id,player_id,region,leader) DO UPDATE
             SET wins=GREATEST(pokecord_gym_badges.wins,EXCLUDED.wins),
                 first_won_at=LEAST(pokecord_gym_badges.first_won_at,EXCLUDED.first_won_at),
                 last_won_at=GREATEST(pokecord_gym_badges.last_won_at,EXCLUDED.last_won_at)
             """, community_id, source_player, target_player,
         )
-        await connection.execute('DELETE FROM pokecord_gym_badges WHERE "ServerID"=$1 AND "UserID"=$2', community_id, source_player)
-        # Keep the global UID allocator ahead of all Pokémon now owned by the
-        # target player.  It is intentionally conservative across communities:
-        # gaps are harmless, duplicate UIDs are not.
+        await connection.execute('DELETE FROM pokecord_gym_badges WHERE community_id=$1 AND player_id=$2', community_id, source_player)
+        # Species mastery: sum counters and XP, keeping the strongest level.
+        mastery_rows = await connection.fetch(
+            'SELECT * FROM pokecord_species_mastery WHERE community_id=$1 AND player_id=$2',
+            community_id, source_player,
+        )
+        for row in mastery_rows:
+            await connection.execute(
+                """
+                INSERT INTO pokecord_species_mastery(
+                    community_id,player_id,dex_id,species_name,catches,shiny_catches,battles,wins,
+                    gym_wins,evolutions,raid_wins,mastery_xp,mastery_level,first_seen_at,updated_at
+                ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
+                ON CONFLICT(community_id,player_id,dex_id) DO UPDATE SET
+                    species_name=EXCLUDED.species_name,
+                    catches=pokecord_species_mastery.catches+EXCLUDED.catches,
+                    shiny_catches=pokecord_species_mastery.shiny_catches+EXCLUDED.shiny_catches,
+                    battles=pokecord_species_mastery.battles+EXCLUDED.battles,
+                    wins=pokecord_species_mastery.wins+EXCLUDED.wins,
+                    gym_wins=pokecord_species_mastery.gym_wins+EXCLUDED.gym_wins,
+                    evolutions=pokecord_species_mastery.evolutions+EXCLUDED.evolutions,
+                    raid_wins=pokecord_species_mastery.raid_wins+EXCLUDED.raid_wins,
+                    mastery_xp=pokecord_species_mastery.mastery_xp+EXCLUDED.mastery_xp,
+                    mastery_level=GREATEST(pokecord_species_mastery.mastery_level,EXCLUDED.mastery_level),
+                    first_seen_at=LEAST(pokecord_species_mastery.first_seen_at,EXCLUDED.first_seen_at),
+                    updated_at=NOW()
+                """,
+                community_id,target_player,row['dex_id'],row['species_name'],row['catches'],row['shiny_catches'],
+                row['battles'],row['wins'],row['gym_wins'],row['evolutions'],row['raid_wins'],row['mastery_xp'],
+                row['mastery_level'],row['first_seen_at'],
+            )
+        await connection.execute(
+            'DELETE FROM pokecord_species_mastery WHERE community_id=$1 AND player_id=$2',
+            community_id, source_player,
+        )
+
+        # Shared-world resources: preserve all earned/spent material history.
+        source_resources = await connection.fetchrow(
+            'SELECT * FROM community_player_resources WHERE community_id=$1 AND player_id=$2 FOR UPDATE',
+            community_id, source_player,
+        )
+        if source_resources is not None:
+            await connection.execute(
+                """
+                INSERT INTO community_player_resources(
+                    community_id,player_id,materials,lifetime_earned,lifetime_spent,last_center_heal_at,updated_at
+                ) VALUES($1,$2,$3,$4,$5,$6,NOW())
+                ON CONFLICT(community_id,player_id) DO UPDATE SET
+                    materials=community_player_resources.materials+EXCLUDED.materials,
+                    lifetime_earned=community_player_resources.lifetime_earned+EXCLUDED.lifetime_earned,
+                    lifetime_spent=community_player_resources.lifetime_spent+EXCLUDED.lifetime_spent,
+                    last_center_heal_at=GREATEST(community_player_resources.last_center_heal_at,EXCLUDED.last_center_heal_at),
+                    updated_at=NOW()
+                """,
+                community_id,target_player,source_resources['materials'],source_resources['lifetime_earned'],
+                source_resources['lifetime_spent'],source_resources['last_center_heal_at'],
+            )
+            await connection.execute(
+                'DELETE FROM community_player_resources WHERE community_id=$1 AND player_id=$2',
+                community_id, source_player,
+            )
+
+        # Player economy is platform-neutral. Merge Twitch/Discord balances.
+        source_wallet = await connection.fetchrow(
+            'SELECT * FROM player_wallets WHERE community_id=$1 AND player_id=$2 FOR UPDATE',
+            community_id, source_player,
+        )
+        if source_wallet is not None:
+            await connection.execute(
+                """
+                INSERT INTO player_wallets(community_id,player_id,credits,lifetime_earned,lifetime_spent,updated_at)
+                VALUES($1,$2,$3,$4,$5,NOW())
+                ON CONFLICT(community_id,player_id) DO UPDATE SET
+                    credits=player_wallets.credits+EXCLUDED.credits,
+                    lifetime_earned=player_wallets.lifetime_earned+EXCLUDED.lifetime_earned,
+                    lifetime_spent=player_wallets.lifetime_spent+EXCLUDED.lifetime_spent,
+                    updated_at=NOW()
+                """,
+                community_id,target_player,source_wallet['credits'],source_wallet['lifetime_earned'],source_wallet['lifetime_spent'],
+            )
+            await connection.execute(
+                'DELETE FROM player_wallets WHERE community_id=$1 AND player_id=$2',
+                community_id, source_player,
+            )
+
+        # Keep this community's UID allocator ahead of all Pokémon now owned by the target player.
         max_uid = int(await connection.fetchval(
-            'SELECT COALESCE(MAX(uid),0) FROM pokecord_poke_data WHERE "ownerid"=$1',
-            target_player,
+            'SELECT COALESCE(MAX(uid),0) FROM pokecord_poke_data WHERE community_id=$1 AND "ownerid"=$2',
+            community_id, target_player,
         ) or 0)
         await connection.execute(
             '''
-            INSERT INTO pokecord_user_state ("ownerid", "next_uid")
-            VALUES ($1, $2)
-            ON CONFLICT ("ownerid") DO UPDATE
+            INSERT INTO pokecord_user_state (community_id, "ownerid", "next_uid")
+            VALUES ($1, $2, $3)
+            ON CONFLICT (community_id, "ownerid") DO UPDATE
             SET "next_uid" = GREATEST(pokecord_user_state."next_uid", EXCLUDED."next_uid")
             ''',
-            target_player, max_uid + 1,
+            community_id, target_player, max_uid + 1,
         )
         await connection.execute(
             'DELETE FROM community_players WHERE community_id=$1 AND player_id=$2', community_id, source_player
         )
-        await connection.execute('DELETE FROM pokecord_user_state WHERE "ownerid"=$1', source_player)
+        await connection.execute('DELETE FROM pokecord_user_state WHERE community_id=$1 AND "ownerid"=$2', community_id, source_player)
 
     async def discord_id_for_twitch(self, community_id: int, twitch_user_id: str) -> int | None:
         value = await self.fetchval(
@@ -1509,6 +1010,834 @@ class Database:
             '''
         )
 
+    async def ensure_world_state(self, community_id: int) -> asyncpg.Record:
+        row = await self.fetchrow(
+            '''
+            INSERT INTO community_world_state (community_id)
+            VALUES ($1)
+            ON CONFLICT (community_id) DO UPDATE SET community_id=EXCLUDED.community_id
+            RETURNING *
+            ''',
+            int(community_id),
+        )
+        if row is None:
+            raise RuntimeError(f"Unable to initialize world state for community {community_id}")
+        return row
+
+    async def get_world_state(self, community_id: int) -> asyncpg.Record:
+        row = await self.fetchrow(
+            'SELECT * FROM community_world_state WHERE community_id=$1', int(community_id)
+        )
+        return row if row is not None else await self.ensure_world_state(int(community_id))
+
+    async def update_world_state(self, community_id: int, **changes: Any) -> asyncpg.Record:
+        allowed = {
+            'region', 'location', 'weather', 'day_phase', 'season',
+            'invasion_faction', 'invasion_progress', 'modifiers',
+        }
+        filtered = {key: value for key, value in changes.items() if key in allowed}
+        if not filtered:
+            return await self.get_world_state(community_id)
+        await self.ensure_world_state(community_id)
+        columns: list[str] = []
+        values: list[Any] = [int(community_id)]
+        for index, (key, value) in enumerate(filtered.items(), start=2):
+            if key == 'invasion_progress':
+                value = max(0, min(100, int(value)))
+            if key == 'modifiers':
+                value = json.dumps(value if isinstance(value, dict) else {})
+                columns.append(f'{key}=${index}::JSONB')
+            else:
+                columns.append(f'{key}=${index}')
+            values.append(value)
+        query = (
+            'UPDATE community_world_state SET '
+            + ', '.join(columns)
+            + ', updated_at=NOW() WHERE community_id=$1 RETURNING *'
+        )
+        row = await self.fetchrow(query, *values)
+        if row is None:
+            raise RuntimeError('Unable to update community world state')
+        return row
+
+    async def add_world_event(
+        self,
+        community_id: int,
+        event_type: str,
+        title: str,
+        *,
+        description: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        duration_seconds: int | None = None,
+        active: bool | None = None,
+    ) -> asyncpg.Record:
+        await self.ensure_world_state(community_id)
+        is_active = bool(duration_seconds is not None) if active is None else bool(active)
+        row = await self.fetchrow(
+            """
+            INSERT INTO community_world_events
+                (community_id,event_type,title,description,metadata,ends_at,active)
+            VALUES (
+                $1,$2,$3,$4,$5::JSONB,
+                CASE WHEN $6::BIGINT IS NULL THEN NULL
+                     ELSE NOW() + ($6::TEXT || ' seconds')::INTERVAL END,
+                $7
+            )
+            RETURNING *
+            """,
+            int(community_id), str(event_type), str(title), description,
+            json.dumps(metadata or {}),
+            int(duration_seconds) if duration_seconds is not None else None,
+            is_active,
+        )
+        if row is None:
+            raise RuntimeError('Unable to create world event')
+        return row
+
+    async def get_world_events(
+        self, community_id: int, *, limit: int = 10, active_only: bool = False
+    ) -> list[asyncpg.Record]:
+        safe_limit = max(1, min(int(limit), 50))
+        if active_only:
+            return await self.fetch(
+                '''
+                SELECT * FROM community_world_events
+                WHERE community_id=$1
+                  AND active=TRUE
+                  AND (ends_at IS NULL OR ends_at > NOW())
+                ORDER BY starts_at DESC
+                LIMIT $2
+                ''',
+                int(community_id), safe_limit,
+            )
+        return await self.fetch(
+            '''
+            SELECT * FROM community_world_events
+            WHERE community_id=$1
+            ORDER BY created_at DESC
+            LIMIT $2
+            ''',
+            int(community_id), safe_limit,
+        )
+
+    async def get_active_world_effects(self, community_id: int) -> dict[str, Any]:
+        effects: dict[str, Any] = {
+            'shiny_multiplier': 1.0,
+            'research_multiplier': 1.0,
+            'materials_multiplier': 1.0,
+            'rarity_multipliers': {},
+        }
+        rows = await self.get_world_events(community_id, limit=50, active_only=True)
+        for row in rows:
+            metadata = _json_object(row['metadata'], field='community_world_events.metadata')
+            raw = metadata.get('effects', {})
+            if not isinstance(raw, dict):
+                continue
+            for key in ('shiny_multiplier', 'research_multiplier', 'materials_multiplier'):
+                try:
+                    multiplier = float(raw.get(key, 1.0))
+                except (TypeError, ValueError):
+                    multiplier = 1.0
+                effects[key] = max(0.1, min(20.0, float(effects[key]) * multiplier))
+            rarity = raw.get('rarity_multipliers', {})
+            if isinstance(rarity, dict):
+                target = effects['rarity_multipliers']
+                for tier, value in rarity.items():
+                    try:
+                        multiplier = float(value)
+                    except (TypeError, ValueError):
+                        continue
+                    key = str(tier).lower()
+                    target[key] = max(0.0, min(20.0, float(target.get(key, 1.0)) * multiplier))
+        return effects
+
+    async def record_world_activity(
+        self,
+        community_id: int,
+        activity_type: str,
+        *,
+        research_xp: int = 0,
+        activity_score: int = 1,
+        amount: int = 1,
+    ) -> asyncpg.Record:
+        await self.ensure_world_state(community_id)
+        activity_type = str(activity_type).lower().strip()
+        research_facility = await self.get_facility_level(community_id, 'research-lab')
+        research_multiplier = 1.0 + (max(0, research_facility - 1) * 0.05)
+        timed_effects = await self.get_active_world_effects(community_id)
+        research_multiplier *= float(timed_effects.get('research_multiplier', 1.0) or 1.0)
+        research_xp = max(0, int(round(int(research_xp) * research_multiplier)))
+        counter = {
+            'catch': 'catch_count',
+            'battle': 'battle_count',
+            'raid': 'raid_count',
+        }.get(activity_type)
+        counter_sql = f', {counter}={counter}+$4' if counter else ''
+        async with self.tenant_connection(int(community_id)) as connection:
+            async with connection.transaction():
+                previous = await connection.fetchrow(
+                    'SELECT research_level,research_xp FROM community_world_state WHERE community_id=$1 FOR UPDATE',
+                    int(community_id),
+                )
+                old_level = int(previous['research_level']) if previous else 1
+                row = await connection.fetchrow(
+                    f'''
+                    UPDATE community_world_state
+                    SET research_xp=research_xp+$2,
+                        activity_score=activity_score+$3
+                        {counter_sql},
+                        research_level=LEAST(20, 1 + ((research_xp+$2) / 250)::INTEGER),
+                        updated_at=NOW()
+                    WHERE community_id=$1
+                    RETURNING *
+                    ''',
+                    int(community_id), max(0, int(research_xp)),
+                    max(0, int(activity_score)), max(0, int(amount)),
+                )
+                if row is None:
+                    raise RuntimeError('Unable to update community world activity')
+                new_level = int(row['research_level'])
+                if new_level > old_level:
+                    await connection.execute(
+                        '''
+                        INSERT INTO community_world_events
+                            (community_id,event_type,title,description,metadata,active)
+                        VALUES ($1,'research-level',$2,$3,$4::JSONB,FALSE)
+                        ''',
+                        int(community_id),
+                        f'Research Level {new_level} reached!',
+                        'Community activity advanced the Research Lab and unlocked future world systems.',
+                        json.dumps({'old_level': old_level, 'new_level': new_level}),
+                    )
+                return row
+
+    @staticmethod
+    def facility_upgrade_cost(level: int) -> int:
+        """World Materials required to advance from *level* to level+1."""
+        return max(100, min(900, int(level) * 100))
+
+    async def ensure_facilities(self, community_id: int) -> None:
+        await self.execute(
+            """
+            INSERT INTO community_facilities (community_id, facility_key)
+            SELECT $1, key
+            FROM unnest($2::TEXT[]) AS key
+            ON CONFLICT (community_id, facility_key) DO NOTHING
+            """,
+            int(community_id),
+            [
+                'pokemon-center', 'poke-mart', 'research-lab', 'day-care',
+                'safari-zone', 'battle-tower', 'community-gym',
+            ],
+        )
+
+    async def get_facilities(self, community_id: int) -> list[asyncpg.Record]:
+        await self.ensure_facilities(community_id)
+        return await self.fetch(
+            """SELECT * FROM community_facilities
+               WHERE community_id=$1 ORDER BY facility_key""",
+            int(community_id),
+        )
+
+    async def get_facility(self, community_id: int, facility_key: str) -> asyncpg.Record:
+        await self.ensure_facilities(community_id)
+        row = await self.fetchrow(
+            """SELECT * FROM community_facilities
+               WHERE community_id=$1 AND facility_key=$2""",
+            int(community_id), str(facility_key),
+        )
+        if row is None:
+            raise ValueError(f'Unknown facility: {facility_key}')
+        return row
+
+    async def get_facility_level(self, community_id: int, facility_key: str) -> int:
+        row = await self.get_facility(community_id, facility_key)
+        return max(1, min(10, int(row['level'])))
+
+    async def get_player_wallet(self, community_id: int, player_id: int) -> asyncpg.Record:
+        row = await self.fetchrow(
+            """
+            INSERT INTO player_wallets (community_id, player_id)
+            VALUES ($1, $2)
+            ON CONFLICT (community_id, player_id) DO UPDATE
+            SET updated_at = player_wallets.updated_at
+            RETURNING *
+            """,
+            int(community_id), int(player_id),
+        )
+        if row is None:
+            raise RuntimeError("Unable to initialize player wallet")
+        return row
+
+    async def change_player_credits(
+        self, community_id: int, player_id: int, amount: int
+    ) -> asyncpg.Record:
+        await self.get_player_wallet(community_id, player_id)
+        delta = int(amount)
+        row = await self.fetchrow(
+            """
+            UPDATE player_wallets
+            SET credits = GREATEST(0, credits + $3),
+                lifetime_earned = lifetime_earned + CASE WHEN $3 > 0 THEN $3 ELSE 0 END,
+                lifetime_spent = lifetime_spent + CASE WHEN $3 < 0 THEN LEAST(credits, -$3) ELSE 0 END,
+                updated_at = NOW()
+            WHERE community_id=$1 AND player_id=$2
+            RETURNING *
+            """,
+            int(community_id), int(player_id), delta,
+        )
+        if row is None:
+            raise RuntimeError("Unable to update player wallet")
+        return row
+
+    async def spend_player_credits(
+        self, community_id: int, player_id: int, amount: int, *, connection: asyncpg.Connection | None = None
+    ) -> asyncpg.Record | None:
+        cost = max(0, int(amount))
+        await self.get_player_wallet(community_id, player_id)
+        executor = connection or self.pool
+        return await executor.fetchrow(
+            """
+            UPDATE player_wallets
+            SET credits=credits-$3, lifetime_spent=lifetime_spent+$3, updated_at=NOW()
+            WHERE community_id=$1 AND player_id=$2 AND credits >= $3
+            RETURNING *
+            """,
+            int(community_id), int(player_id), cost,
+        )
+
+    async def transfer_player_credits(
+        self, community_id: int, from_player_id: int, to_player_id: int, amount: int
+    ) -> int:
+        requested = max(0, int(amount))
+        if requested <= 0 or int(from_player_id) == int(to_player_id):
+            return 0
+        await self.get_player_wallet(community_id, from_player_id)
+        await self.get_player_wallet(community_id, to_player_id)
+        async with self.tenant_connection(int(community_id)) as connection:
+            async with connection.transaction():
+                source = await connection.fetchrow(
+                    "SELECT credits FROM player_wallets WHERE community_id=$1 AND player_id=$2 FOR UPDATE",
+                    int(community_id), int(from_player_id),
+                )
+                actual = min(requested, int(source["credits"] or 0) if source else 0)
+                if actual <= 0:
+                    return 0
+                await connection.execute(
+                    """UPDATE player_wallets SET credits=credits-$3,lifetime_spent=lifetime_spent+$3,updated_at=NOW()
+                       WHERE community_id=$1 AND player_id=$2""",
+                    int(community_id), int(from_player_id), actual,
+                )
+                await connection.execute(
+                    """UPDATE player_wallets SET credits=credits+$3,lifetime_earned=lifetime_earned+$3,updated_at=NOW()
+                       WHERE community_id=$1 AND player_id=$2""",
+                    int(community_id), int(to_player_id), actual,
+                )
+                return actual
+
+    async def get_player_world_resources(
+        self, community_id: int, player_id: int
+    ) -> asyncpg.Record:
+        row = await self.fetchrow(
+            """
+            INSERT INTO community_player_resources (community_id, player_id)
+            VALUES ($1,$2)
+            ON CONFLICT (community_id, player_id) DO UPDATE
+            SET player_id=EXCLUDED.player_id
+            RETURNING *
+            """,
+            int(community_id), int(player_id),
+        )
+        if row is None:
+            raise RuntimeError('Unable to initialize world resources')
+        return row
+
+    async def award_world_materials(
+        self, community_id: int, player_id: int, amount: int
+    ) -> asyncpg.Record:
+        amount = max(0, int(amount))
+        base_amount = amount
+        timed_effects = await self.get_active_world_effects(community_id)
+        material_multiplier = max(0.1, float(timed_effects.get('materials_multiplier', 1.0) or 1.0))
+        amount = max(1, int(round(base_amount * material_multiplier))) if base_amount > 0 else 0
+        row = await self.fetchrow(
+            """
+            INSERT INTO community_player_resources
+                (community_id,player_id,materials,lifetime_earned)
+            VALUES ($1,$2,$3,$3)
+            ON CONFLICT (community_id,player_id) DO UPDATE
+            SET materials=community_player_resources.materials+EXCLUDED.materials,
+                lifetime_earned=community_player_resources.lifetime_earned+EXCLUDED.lifetime_earned,
+                updated_at=NOW()
+            RETURNING *
+            """,
+            int(community_id), int(player_id), amount,
+        )
+        if row is None:
+            raise RuntimeError('Unable to award World Materials')
+        return row
+
+    async def contribute_to_facility(
+        self, community_id: int, player_id: int, facility_key: str, amount: int
+    ) -> dict[str, Any]:
+        amount = max(1, int(amount))
+        await self.ensure_facilities(community_id)
+        await self.get_player_world_resources(community_id, player_id)
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                resource = await connection.fetchrow(
+                    """SELECT * FROM community_player_resources
+                       WHERE community_id=$1 AND player_id=$2 FOR UPDATE""",
+                    int(community_id), int(player_id),
+                )
+                facility = await connection.fetchrow(
+                    """SELECT * FROM community_facilities
+                       WHERE community_id=$1 AND facility_key=$2 FOR UPDATE""",
+                    int(community_id), str(facility_key),
+                )
+                if facility is None:
+                    raise ValueError(f'Unknown facility: {facility_key}')
+                balance = int(resource['materials'] or 0) if resource else 0
+                old_level = int(facility['level'])
+                if old_level >= 10:
+                    raise ValueError('That facility is already at the maximum level.')
+                current_xp = int(facility['facility_xp'])
+                remaining_to_max = max(0, self.facility_upgrade_cost(old_level) - current_xp)
+                for pending_level in range(old_level + 1, 10):
+                    remaining_to_max += self.facility_upgrade_cost(pending_level)
+                contributed = min(amount, remaining_to_max)
+                if balance < contributed:
+                    raise ValueError(f'You only have {balance:,} World Materials.')
+                level = old_level
+                xp = current_xp + contributed
+                while level < 10:
+                    cost = self.facility_upgrade_cost(level)
+                    if xp < cost:
+                        break
+                    xp -= cost
+                    level += 1
+                if level >= 10:
+                    xp = 0
+                await connection.execute(
+                    """UPDATE community_player_resources
+                       SET materials=materials-$3,
+                           lifetime_spent=lifetime_spent+$3,
+                           updated_at=NOW()
+                       WHERE community_id=$1 AND player_id=$2""",
+                    int(community_id), int(player_id), contributed,
+                )
+                updated = await connection.fetchrow(
+                    """UPDATE community_facilities
+                       SET level=$3,facility_xp=$4,
+                           lifetime_contributions=lifetime_contributions+$5,
+                           updated_at=NOW()
+                       WHERE community_id=$1 AND facility_key=$2
+                       RETURNING *""",
+                    int(community_id), str(facility_key), level, xp, contributed,
+                )
+                if level > old_level:
+                    await connection.execute(
+                        """INSERT INTO community_world_events
+                           (community_id,event_type,title,description,metadata,active)
+                           VALUES ($1,'facility-upgrade',$2,$3,$4::JSONB,FALSE)""",
+                        int(community_id),
+                        f'{str(facility_key).replace("-", " ").title()} reached Level {level}!',
+                        'Community contributions unlocked a stronger permanent facility benefit.',
+                        json.dumps({
+                            'facility': str(facility_key),
+                            'old_level': old_level,
+                            'new_level': level,
+                            'contributor_player_id': int(player_id),
+                        }),
+                    )
+                remaining = balance - contributed
+                return {
+                    'facility': updated,
+                    'old_level': old_level,
+                    'new_level': level,
+                    'levels_gained': level - old_level,
+                    'remaining_materials': remaining,
+                    'contributed': contributed,
+                    'next_cost': None if level >= 10 else self.facility_upgrade_cost(level),
+                }
+
+    async def get_active_outbreak(self, community_id: int) -> asyncpg.Record | None:
+        await self.execute(
+            """UPDATE community_outbreaks SET active=FALSE
+               WHERE community_id=$1 AND active=TRUE AND ends_at<=NOW()""",
+            int(community_id),
+        )
+        return await self.fetchrow(
+            """SELECT * FROM community_outbreaks
+               WHERE community_id=$1 AND active=TRUE AND ends_at>NOW()
+               ORDER BY starts_at DESC LIMIT 1""",
+            int(community_id),
+        )
+
+    async def start_outbreak(
+        self,
+        community_id: int,
+        dex_id: int,
+        species_name: str,
+        *,
+        duration_seconds: int = 1800,
+        encounter_chance: float = 0.35,
+        shiny_multiplier: float = 1.5,
+        trigger_type: str = 'manual',
+        metadata: dict[str, Any] | None = None,
+    ) -> asyncpg.Record:
+        duration_seconds = max(300, min(int(duration_seconds), 86_400))
+        encounter_chance = max(0.05, min(0.95, float(encounter_chance)))
+        shiny_multiplier = max(0.1, min(20.0, float(shiny_multiplier)))
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    """UPDATE community_outbreaks SET active=FALSE
+                       WHERE community_id=$1 AND active=TRUE""",
+                    int(community_id),
+                )
+                row = await connection.fetchrow(
+                    """
+                    INSERT INTO community_outbreaks
+                        (community_id,dex_id,species_name,encounter_chance,shiny_multiplier,
+                         trigger_type,ends_at,metadata)
+                    VALUES ($1,$2,$3,$4,$5,$6,NOW()+($7::TEXT||' seconds')::INTERVAL,$8::JSONB)
+                    RETURNING *
+                    """,
+                    int(community_id), int(dex_id), str(species_name), encounter_chance,
+                    shiny_multiplier, str(trigger_type), duration_seconds,
+                    json.dumps(metadata or {}),
+                )
+                await connection.execute(
+                    """INSERT INTO community_world_events
+                       (community_id,event_type,title,description,metadata,ends_at)
+                       VALUES ($1,'mass-outbreak',$2,$3,$4::JSONB,$5)""",
+                    int(community_id),
+                    f'{str(species_name).replace("-", " ").title()} Mass Outbreak!',
+                    'The local ecosystem shifted. This species is appearing far more often for a limited time.',
+                    json.dumps({
+                        'outbreak_id': int(row['outbreak_id']),
+                        'dex_id': int(dex_id),
+                        'species_name': str(species_name),
+                        'encounter_chance': encounter_chance,
+                        'shiny_multiplier': shiny_multiplier,
+                        'trigger_type': str(trigger_type),
+                    }),
+                    row['ends_at'],
+                )
+                return row
+
+    async def end_outbreak(self, community_id: int) -> asyncpg.Record | None:
+        row = await self.fetchrow(
+            """UPDATE community_outbreaks SET active=FALSE
+               WHERE outbreak_id=(
+                   SELECT outbreak_id FROM community_outbreaks
+                   WHERE community_id=$1 AND active=TRUE
+                   ORDER BY starts_at DESC LIMIT 1
+               ) RETURNING *""",
+            int(community_id),
+        )
+        if row is not None:
+            await self.add_world_event(
+                int(community_id), 'outbreak-ended',
+                f"{str(row['species_name']).replace('-', ' ').title()} outbreak ended",
+                description=f"The outbreak ended after {int(row['catch_count']):,} community catches.",
+                metadata={'outbreak_id': int(row['outbreak_id']), 'catch_count': int(row['catch_count'])},
+            )
+        return row
+
+    async def record_outbreak_catch(
+        self, community_id: int, outbreak_id: int
+    ) -> asyncpg.Record | None:
+        row = await self.fetchrow(
+            """UPDATE community_outbreaks
+               SET catch_count=catch_count+1
+               WHERE community_id=$1 AND outbreak_id=$2 AND active=TRUE AND ends_at>NOW()
+               RETURNING *""",
+            int(community_id), int(outbreak_id),
+        )
+        if row is not None and int(row['catch_count']) in {10, 25, 50, 100}:
+            await self.add_world_event(
+                int(community_id), 'outbreak-milestone',
+                f"Outbreak milestone: {int(row['catch_count'])} catches!",
+                description=(
+                    f"The community has caught {int(row['catch_count'])} "
+                    f"{str(row['species_name']).replace('-', ' ').title()} during this outbreak."
+                ),
+                metadata={'outbreak_id': int(outbreak_id), 'catch_count': int(row['catch_count'])},
+            )
+        return row
+
+    async def heal_at_pokemon_center(
+        self, community_id: int, player_id: int
+    ) -> dict[str, Any]:
+        level = await self.get_facility_level(community_id, 'pokemon-center')
+        cooldown_hours = max(6, 24 - ((level - 1) * 2))
+        await self.get_player_world_resources(community_id, player_id)
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                resource = await connection.fetchrow(
+                    """SELECT *,NOW() AS db_now FROM community_player_resources
+                       WHERE community_id=$1 AND player_id=$2 FOR UPDATE""",
+                    int(community_id), int(player_id),
+                )
+                last = resource['last_center_heal_at'] if resource else None
+                now = resource['db_now'] if resource else None
+                if last is not None and now is not None:
+                    elapsed = (now - last).total_seconds()
+                    cooldown = cooldown_hours * 3600
+                    if elapsed < cooldown:
+                        return {
+                            'healed': False,
+                            'reason': 'cooldown',
+                            'cooldown_seconds': int(cooldown - elapsed),
+                            'facility_level': level,
+                            'pokemon_count': 0,
+                        }
+                status = await connection.execute(
+                    """UPDATE pokecord_poke_data
+                       SET "battle_hp"="hp","status"=NULL,"status_turns"=0
+                       WHERE community_id=$1 AND "ownerid"=$2""",
+                    int(community_id), int(player_id),
+                )
+                count = int(status.split()[-1]) if status and status.split()[-1].isdigit() else 0
+                if count <= 0:
+                    return {
+                        'healed': False,
+                        'reason': 'no-pokemon',
+                        'cooldown_seconds': 0,
+                        'facility_level': level,
+                        'pokemon_count': 0,
+                    }
+                await connection.execute(
+                    """UPDATE community_player_resources
+                       SET last_center_heal_at=NOW(),updated_at=NOW()
+                       WHERE community_id=$1 AND player_id=$2""",
+                    int(community_id), int(player_id),
+                )
+                return {
+                    'healed': True,
+                    'reason': 'healed',
+                    'cooldown_seconds': cooldown_hours * 3600,
+                    'facility_level': level,
+                    'pokemon_count': count,
+                }
+
+    async def ensure_pokemon_profile(
+        self,
+        community_id: int,
+        owner_id: int,
+        uid: int,
+        *,
+        dex_id: int,
+        species_name: str,
+        personality: str,
+        temperament: str,
+        origin_platform: str = 'discord',
+        origin_location: str | None = None,
+        origin_weather: str | None = None,
+        origin_event: str | None = None,
+    ) -> asyncpg.Record:
+        row = await self.fetchrow(
+            '''
+            INSERT INTO pokecord_pokemon_profiles
+                (community_id,ownerid,uid,dex_id,species_name,personality,temperament,
+                 origin_platform,origin_location,origin_weather,origin_event)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+            ON CONFLICT (community_id,ownerid,uid) DO UPDATE
+            SET dex_id=EXCLUDED.dex_id,
+                species_name=EXCLUDED.species_name,
+                origin_location=COALESCE(pokecord_pokemon_profiles.origin_location,EXCLUDED.origin_location),
+                origin_weather=COALESCE(pokecord_pokemon_profiles.origin_weather,EXCLUDED.origin_weather),
+                updated_at=NOW()
+            RETURNING *
+            ''',
+            int(community_id), int(owner_id), int(uid), int(dex_id), str(species_name),
+            str(personality), str(temperament), str(origin_platform), origin_location,
+            origin_weather, origin_event,
+        )
+        if row is None:
+            raise RuntimeError('Unable to initialize Pokémon personality profile')
+        return row
+
+    async def get_pokemon_profile(
+        self, community_id: int, owner_id: int, uid: int
+    ) -> asyncpg.Record | None:
+        return await self.fetchrow(
+            '''SELECT * FROM pokecord_pokemon_profiles
+               WHERE community_id=$1 AND ownerid=$2 AND uid=$3''',
+            int(community_id), int(owner_id), int(uid),
+        )
+
+    async def record_pokemon_memory(
+        self,
+        community_id: int,
+        owner_id: int,
+        uid: int,
+        event_type: str,
+        summary: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> asyncpg.Record:
+        row = await self.fetchrow(
+            '''
+            INSERT INTO pokecord_pokemon_memories
+                (community_id,ownerid,uid,event_type,summary,metadata)
+            VALUES ($1,$2,$3,$4,$5,$6::JSONB)
+            RETURNING *
+            ''',
+            int(community_id), int(owner_id), int(uid), str(event_type), str(summary),
+            json.dumps(metadata or {}),
+        )
+        if row is None:
+            raise RuntimeError('Unable to record Pokémon memory')
+        return row
+
+    async def get_pokemon_memories(
+        self, community_id: int, owner_id: int, uid: int, *, limit: int = 10
+    ) -> list[asyncpg.Record]:
+        return await self.fetch(
+            '''
+            SELECT * FROM pokecord_pokemon_memories
+            WHERE community_id=$1 AND ownerid=$2 AND uid=$3
+            ORDER BY created_at DESC,memory_id DESC
+            LIMIT $4
+            ''',
+            int(community_id), int(owner_id), int(uid), max(1, min(int(limit), 25)),
+        )
+
+    async def add_pokemon_bond(
+        self, community_id: int, owner_id: int, uid: int, amount: int
+    ) -> asyncpg.Record | None:
+        day_care_level = await self.get_facility_level(community_id, 'day-care')
+        multiplier = 1.0 + (max(0, day_care_level - 1) * 0.05)
+        amount = max(0, int(round(int(amount) * multiplier)))
+        row = await self.fetchrow(
+            '''
+            UPDATE pokecord_pokemon_profiles
+            SET bond_xp=bond_xp+$4,
+                bond_level=LEAST(10,1+((bond_xp+$4)/25)::INTEGER),
+                updated_at=NOW()
+            WHERE community_id=$1 AND ownerid=$2 AND uid=$3
+            RETURNING *
+            ''',
+            int(community_id), int(owner_id), int(uid), max(0, int(amount)),
+        )
+        return row
+
+    async def evolve_pokemon_profile(
+        self, community_id: int, owner_id: int, uid: int, *, dex_id: int, species_name: str
+    ) -> asyncpg.Record | None:
+        return await self.fetchrow(
+            '''
+            UPDATE pokecord_pokemon_profiles
+            SET dex_id=$4,species_name=$5,updated_at=NOW()
+            WHERE community_id=$1 AND ownerid=$2 AND uid=$3
+            RETURNING *
+            ''',
+            int(community_id), int(owner_id), int(uid), int(dex_id), str(species_name),
+        )
+
+    @staticmethod
+    def _mastery_level_for_xp(xp: int) -> int:
+        thresholds = (0, 25, 60, 110, 180, 270, 380, 510, 660, 830)
+        level = 1
+        for index, threshold in enumerate(thresholds, start=1):
+            if int(xp) >= threshold:
+                level = index
+        return min(10, level)
+
+    async def record_mastery_event(
+        self,
+        community_id: int,
+        player_id: int,
+        dex_id: int,
+        species_name: str,
+        event: str,
+        *,
+        amount: int = 1,
+    ) -> asyncpg.Record:
+        event = str(event).lower().strip()
+        amount = max(1, int(amount))
+        deltas = {
+            'catch':          {'catches': 1, 'xp': 5},
+            'shiny_catch':    {'catches': 1, 'shiny_catches': 1, 'xp': 35},
+            'battle':         {'battles': 1, 'xp': 2},
+            'battle_win':     {'battles': 1, 'wins': 1, 'xp': 7},
+            'gym_win':        {'battles': 1, 'wins': 1, 'gym_wins': 1, 'xp': 20},
+            'evolution':      {'evolutions': 1, 'xp': 12},
+            'raid_win':       {'raid_wins': 1, 'xp': 25},
+        }
+        if event not in deltas:
+            raise ValueError(f'Unsupported mastery event: {event}')
+        values = deltas[event]
+        catches = int(values.get('catches', 0)) * amount
+        shiny_catches = int(values.get('shiny_catches', 0)) * amount
+        battles = int(values.get('battles', 0)) * amount
+        wins = int(values.get('wins', 0)) * amount
+        gym_wins = int(values.get('gym_wins', 0)) * amount
+        evolutions = int(values.get('evolutions', 0)) * amount
+        raid_wins = int(values.get('raid_wins', 0)) * amount
+        xp_gain = int(values.get('xp', 0)) * amount
+        if event in {'battle', 'battle_win', 'gym_win', 'raid_win'}:
+            tower_level = await self.get_facility_level(community_id, 'battle-tower')
+            tower_multiplier = 1.0 + (max(0, tower_level - 1) * 0.03)
+            xp_gain = max(xp_gain, int(round(xp_gain * tower_multiplier)))
+        row = await self.fetchrow(
+            '''
+            INSERT INTO pokecord_species_mastery
+                (community_id,player_id,dex_id,species_name,catches,shiny_catches,battles,wins,
+                 gym_wins,evolutions,raid_wins,mastery_xp,mastery_level)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1)
+            ON CONFLICT (community_id,player_id,dex_id) DO UPDATE
+            SET species_name=EXCLUDED.species_name,
+                catches=pokecord_species_mastery.catches+EXCLUDED.catches,
+                shiny_catches=pokecord_species_mastery.shiny_catches+EXCLUDED.shiny_catches,
+                battles=pokecord_species_mastery.battles+EXCLUDED.battles,
+                wins=pokecord_species_mastery.wins+EXCLUDED.wins,
+                gym_wins=pokecord_species_mastery.gym_wins+EXCLUDED.gym_wins,
+                evolutions=pokecord_species_mastery.evolutions+EXCLUDED.evolutions,
+                raid_wins=pokecord_species_mastery.raid_wins+EXCLUDED.raid_wins,
+                mastery_xp=pokecord_species_mastery.mastery_xp+EXCLUDED.mastery_xp,
+                updated_at=NOW()
+            RETURNING *
+            ''',
+            int(community_id), int(player_id), int(dex_id), str(species_name),
+            catches, shiny_catches, battles, wins, gym_wins, evolutions, raid_wins, xp_gain,
+        )
+        if row is None:
+            raise RuntimeError('Unable to update species mastery')
+        level = self._mastery_level_for_xp(int(row['mastery_xp']))
+        if level != int(row['mastery_level']):
+            row = await self.fetchrow(
+                '''UPDATE pokecord_species_mastery SET mastery_level=$4,updated_at=NOW()
+                   WHERE community_id=$1 AND player_id=$2 AND dex_id=$3 RETURNING *''',
+                int(community_id), int(player_id), int(dex_id), int(level),
+            )
+        return row
+
+    async def get_species_mastery(
+        self, community_id: int, player_id: int, dex_id: int
+    ) -> asyncpg.Record | None:
+        return await self.fetchrow(
+            '''SELECT * FROM pokecord_species_mastery
+               WHERE community_id=$1 AND player_id=$2 AND dex_id=$3''',
+            int(community_id), int(player_id), int(dex_id),
+        )
+
+    async def list_species_mastery(
+        self, community_id: int, player_id: int, *, limit: int = 20
+    ) -> list[asyncpg.Record]:
+        return await self.fetch(
+            '''
+            SELECT * FROM pokecord_species_mastery
+            WHERE community_id=$1 AND player_id=$2
+            ORDER BY mastery_level DESC,mastery_xp DESC,dex_id
+            LIMIT $3
+            ''',
+            int(community_id), int(player_id), max(1, min(int(limit), 50)),
+        )
+
     def invalidate_config_cache(self, guild_id: int | None = None) -> None:
         self._bot_config_cache = None
         if guild_id is None:
@@ -1579,7 +1908,7 @@ class Database:
             '''
             SELECT dex_id, name, first_caught_at
             FROM pokecord_pokedex
-            WHERE "ServerID"=$1 AND "UserID"=$2
+            WHERE community_id=$1 AND player_id=$2
             ORDER BY dex_id
             ''',
             int(community_id), int(player_id),
@@ -1593,18 +1922,18 @@ class Database:
         if connection is not None:
             await connection.execute(
                 '''
-                INSERT INTO pokecord_pokedex ("ServerID","UserID",dex_id,name,first_caught_at)
+                INSERT INTO pokecord_pokedex (community_id,player_id,dex_id,name,first_caught_at)
                 VALUES ($1,$2,$3,$4,$5)
-                ON CONFLICT ("ServerID","UserID",dex_id) DO UPDATE SET name=EXCLUDED.name
+                ON CONFLICT (community_id,player_id,dex_id) DO UPDATE SET name=EXCLUDED.name
                 ''',
                 int(community_id), int(player_id), int(dex_id), str(name), int(caught_at),
             )
             return
         await self.execute(
             '''
-            INSERT INTO pokecord_pokedex ("ServerID","UserID",dex_id,name,first_caught_at)
+            INSERT INTO pokecord_pokedex (community_id,player_id,dex_id,name,first_caught_at)
             VALUES ($1,$2,$3,$4,$5)
-            ON CONFLICT ("ServerID","UserID",dex_id) DO UPDATE SET name=EXCLUDED.name
+            ON CONFLICT (community_id,player_id,dex_id) DO UPDATE SET name=EXCLUDED.name
             ''',
             int(community_id), int(player_id), int(dex_id), str(name), int(caught_at),
         )
@@ -1615,7 +1944,7 @@ class Database:
             """
             SELECT dex_id, name, first_caught_at
             FROM pokecord_pokedex
-            WHERE "ServerID" = $1 AND "UserID" = $2
+            WHERE community_id = $1 AND player_id = $2
             ORDER BY dex_id
             """,
             int(guild_id),
@@ -1652,8 +1981,8 @@ class Database:
             """
             SELECT item_name, quantity, item_api_id, purchase_cost, sprite_url
             FROM pokecord_inventory
-            WHERE "ServerID" = $1
-              AND "UserID" = $2
+            WHERE community_id = $1
+              AND player_id = $2
               AND quantity > 0
               AND ($3::TEXT = '' OR item_name LIKE '%' || $3::TEXT || '%')
             ORDER BY item_name
@@ -1678,7 +2007,7 @@ class Database:
             """
             SELECT item_name, quantity, item_api_id, purchase_cost, sprite_url
             FROM pokecord_inventory
-            WHERE "ServerID" = $1 AND "UserID" = $2 AND item_name = $3 AND quantity > 0
+            WHERE community_id = $1 AND player_id = $2 AND item_name = $3 AND quantity > 0
             """ + lock,
             int(guild_id), int(user_id), str(item_name),
         )
@@ -1700,11 +2029,11 @@ class Database:
         row = await executor.fetchrow(
             """
             INSERT INTO pokecord_inventory (
-                "ServerID", "UserID", item_name, quantity,
+                community_id, player_id, item_name, quantity,
                 item_api_id, purchase_cost, sprite_url
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7)
-            ON CONFLICT ("ServerID", "UserID", item_name) DO UPDATE
+            ON CONFLICT (community_id, player_id, item_name) DO UPDATE
             SET quantity = pokecord_inventory.quantity + EXCLUDED.quantity,
                 item_api_id = COALESCE(EXCLUDED.item_api_id, pokecord_inventory.item_api_id),
                 purchase_cost = COALESCE(EXCLUDED.purchase_cost, pokecord_inventory.purchase_cost),
@@ -1734,8 +2063,8 @@ class Database:
             """
             UPDATE pokecord_inventory
             SET quantity = quantity - $4, updated_at = NOW()
-            WHERE "ServerID" = $1
-              AND "UserID" = $2
+            WHERE community_id = $1
+              AND player_id = $2
               AND item_name = $3
               AND quantity >= $4
             RETURNING item_name, quantity, item_api_id, purchase_cost, sprite_url
@@ -1902,8 +2231,8 @@ class Database:
             UPDATE users
             SET "Experience" = COALESCE("Experience", 0) + $8,
                 "LastMessage" = $4
-            WHERE "ServerID" = $1
-              AND "UserID" = $2
+            WHERE community_id = $1
+              AND player_id = $2
               AND NOT EXISTS (SELECT 1 FROM inserted)
               AND ($4 - COALESCE("LastMessage", 0)) >= $9
             RETURNING "Experience", "ExpLevel"

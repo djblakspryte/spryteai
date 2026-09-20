@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import os
 import secrets
@@ -23,59 +22,36 @@ POKEMON_OVERLAY_HTML = r'''<!doctype html>
 <style>
   :root {
     color-scheme: dark;
-    --panel-top: rgba(0, 153, 255, .97);
-    --panel-bottom: rgba(0, 67, 181, .95);
-    --border: rgba(255, 198, 40, .90);
-    --shadow: rgba(0, 34, 94, .48);
-    --image-bg-top: rgba(255,255,255,.30);
-    --image-bg-bottom: rgba(255,255,255,.12);
+    --panel: rgba(8, 12, 22, .82);
+    --border: rgba(255,255,255,.18);
+    --shadow: rgba(0,0,0,.45);
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   body { display: grid; place-items: center; }
   #overlay {
-    width: min(96vw, 520px);
-    height: min(94vh, 500px);
-    min-height: 360px;
+    width: min(94vw, 560px);
+    min-height: 430px;
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-rows: auto 1fr auto auto;
     place-items: center;
-    gap: 8px;
-    padding: 18px 20px 16px;
-    border: 3px solid var(--border);
+    gap: 10px;
+    padding: 22px 26px 18px;
+    border: 1px solid var(--border);
     border-radius: 24px;
-    background: linear-gradient(180deg, var(--panel-top), var(--panel-bottom));
-    box-shadow: 0 18px 60px var(--shadow), inset 0 0 28px rgba(255,255,255,.08);
+    background: linear-gradient(180deg, rgba(20,28,46,.90), var(--panel));
+    box-shadow: 0 18px 60px var(--shadow);
     opacity: 0;
     transform: translateY(22px) scale(.96);
     transition: opacity .28s ease, transform .28s ease;
     pointer-events: none;
   }
   #overlay.visible { opacity: 1; transform: translateY(0) scale(1); }
-  #title { font-size: clamp(24px, 5.4vw, 38px); line-height: 1.05; font-weight: 900; text-align: center; letter-spacing: .02em; color: #fff; text-shadow: 0 3px 14px rgba(0,34,94,.65); }
-  #pokemon-wrap {
-    width: 100%;
-    height: 100%;
-    min-height: 230px;
-    display: grid;
-    place-items: center;
-    padding: 8px;
-    border-radius: 20px;
-    background: radial-gradient(circle at 50% 35%, var(--image-bg-top), var(--image-bg-bottom));
-    border: 2px solid rgba(255,255,255,.24);
-    overflow: hidden;
-  }
-  #pokemon {
-    width: 100%;
-    height: 100%;
-    max-width: 100%;
-    max-height: 100%;
-    object-fit: contain;
-    transform: scale(1.12);
-    filter: drop-shadow(0 14px 22px rgba(0, 24, 72, .46));
-  }
-  #hint { font-size: clamp(18px, 4vw, 27px); font-weight: 900; text-align: center; color: #fff; text-shadow: 0 2px 10px rgba(0,34,94,.55); }
-  #timer { font-size: clamp(28px, 5.6vw, 40px); font-weight: 900; font-variant-numeric: tabular-nums; color: #ffd34d; text-shadow: 0 2px 10px rgba(0,34,94,.6); }
+  #title { font-size: clamp(25px, 5vw, 38px); line-height: 1.05; font-weight: 900; text-align: center; letter-spacing: .02em; text-shadow: 0 3px 18px rgba(0,0,0,.55); }
+  #pokemon-wrap { width: 100%; height: 275px; display: grid; place-items: center; }
+  #pokemon { max-width: 92%; max-height: 265px; object-fit: contain; filter: drop-shadow(0 15px 24px rgba(0,0,0,.55)); }
+  #hint { font-size: clamp(18px, 3.7vw, 27px); font-weight: 800; text-align: center; }
+  #timer { font-size: clamp(26px, 5vw, 38px); font-weight: 900; font-variant-numeric: tabular-nums; }
   #status { position: fixed; left: 8px; bottom: 6px; font-size: 11px; opacity: 0; }
   #overlay.result #pokemon { opacity: .42; transform: scale(.92); transition: opacity .2s ease, transform .2s ease; }
   #overlay.result #hint { font-size: clamp(21px, 4vw, 30px); }
@@ -131,14 +107,8 @@ POKEMON_OVERLAY_HTML = r'''<!doctype html>
     title.textContent = 'A WILD POKÉMON APPEARED!';
     hint.textContent = data.catch_hint || 'Type !catch <pokemon name>';
     expiresAt = Number(data.expires_at_ms || 0);
-    const imageId = String(data.image_id || '').trim();
-    if (imageId) {
-      pokemon.src = `/assets/pokemon/${encodeURIComponent(communityId)}/${encodeURIComponent(imageId)}.png?token=${encodeURIComponent(token)}`;
-    } else {
-      // Backwards-compatible fallback for an older server payload.
-      const version = encodeURIComponent(String(data.image_version || Date.now()));
-      pokemon.src = `/assets/pokemon/${encodeURIComponent(communityId)}.png?token=${encodeURIComponent(token)}&v=${version}`;
-    }
+    const version = encodeURIComponent(String(data.image_version || Date.now()));
+    pokemon.src = `/assets/pokemon/${encodeURIComponent(communityId)}.png?token=${encodeURIComponent(token)}&v=${version}`;
     pokemon.style.display = '';
     setVisible(true);
     stopCountdown();
@@ -211,7 +181,6 @@ class PokemonOverlayState:
     active: bool = False
     image_png: bytes | None = None
     image_version: int = 0
-    image_id: str = ""
     expires_at_ms: int = 0
     catch_hint: str = "Type !catch <pokemon name>"
     last_payload: dict[str, Any] = field(default_factory=lambda: {"type": "clear", "active": False})
@@ -240,7 +209,6 @@ class PokemonOverlayServer:
             self.result_display_ms = 4000
 
         self._states: dict[int, PokemonOverlayState] = {}
-        self._images: dict[int, dict[str, bytes]] = {}
         self._clients: dict[int, set[web.WebSocketResponse]] = {}
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
@@ -263,8 +231,6 @@ class PokemonOverlayServer:
                 web.get("/health", self._health),
                 web.get("/pokemon/{community_id}", self._pokemon_page),
                 web.get("/ws/pokemon/{community_id}", self._pokemon_ws),
-                web.get("/assets/pokemon/{community_id}/{image_id}.png", self._pokemon_image_by_id),
-                # Legacy current-image route retained for existing Browser Sources.
                 web.get("/assets/pokemon/{community_id}.png", self._pokemon_image),
             ]
         )
@@ -343,26 +309,6 @@ class PokemonOverlayServer:
             headers={"Cache-Control": "no-store, max-age=0"},
         )
 
-    async def _pokemon_image_by_id(self, request: web.Request) -> web.Response:
-        community_id = await self._require_auth(request)
-        image_id = str(request.match_info.get("image_id") or "").strip().lower()
-        # SHA-256 IDs are hex; rejecting anything else also prevents path tricks.
-        if len(image_id) != 64 or any(ch not in "0123456789abcdef" for ch in image_id):
-            raise web.HTTPNotFound(text="Unknown Pokémon silhouette")
-        image_png = self._images.get(community_id, {}).get(image_id)
-        if not image_png:
-            raise web.HTTPNotFound(text="Unknown Pokémon silhouette")
-        return web.Response(
-            body=image_png,
-            content_type="image/png",
-            headers={
-                # The URL is content-addressed: a given hash always represents
-                # exactly one PNG, so it is safe to cache indefinitely.
-                "Cache-Control": "public, max-age=31536000, immutable",
-                "ETag": f'"{image_id}"',
-            },
-        )
-
     async def _pokemon_ws(self, request: web.Request) -> web.StreamResponse:
         community_id = await self._require_auth(request)
         ws = web.WebSocketResponse(heartbeat=25.0, autoping=True)
@@ -414,19 +360,6 @@ class PokemonOverlayServer:
         state.active = True
         state.image_png = image_png
         state.image_version += 1
-        # Content-address the silhouette so the WebSocket event and subsequent
-        # HTTP fetch can never drift to a newer community image. Discord and OBS
-        # now refer to the exact same rendered PNG bytes.
-        image_id = hashlib.sha256(image_png).hexdigest()
-        state.image_id = image_id
-        images = self._images.setdefault(community_id, {})
-        images[image_id] = image_png
-        # Keep only a small recent immutable image cache per community.
-        while len(images) > 8:
-            oldest = next(iter(images))
-            if oldest == image_id and len(images) > 1:
-                oldest = next(key for key in images if key != image_id)
-            images.pop(oldest, None)
         state.expires_at_ms = now_ms + (seconds * 1000)
         state.catch_hint = str(info.get("catch_hint") or "Type !catch <pokemon name>")
         payload = {
@@ -434,12 +367,11 @@ class PokemonOverlayServer:
             "active": True,
             "expires_at_ms": state.expires_at_ms,
             "image_version": state.image_version,
-            "image_id": state.image_id,
             "catch_hint": state.catch_hint,
         }
         state.last_payload = payload
         await self._broadcast(community_id, payload)
-        log.info("Pokémon overlay activated for community %s (%ss, image=%s)", community_id, seconds, state.image_id[:12])
+        log.info("Pokémon overlay activated for community %s (%ss)", community_id, seconds)
 
     async def show_result(
         self,

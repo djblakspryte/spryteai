@@ -49,6 +49,7 @@ _ENV_OVERRIDES: dict[tuple[str, ...], str] = {
     ("bot", "token"): "DISCORD_TOKEN",
     ("bot", "webhook_url"): "SPRYTEAI_WEBHOOK_URL",
     ("database", "host"): "DATABASE_HOST",
+    ("database", "port"): "DATABASE_PORT",
     ("database", "database"): "DATABASE_NAME",
     ("database", "user"): "DATABASE_USER",
     ("database", "password"): "DATABASE_PASSWORD",

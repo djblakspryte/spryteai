@@ -23,6 +23,7 @@ from PIL import Image
 from config import BASE_DIR, BRAND_NAME, config
 from services import db
 from utils import helpers
+from utils.pokemon_identity import RARITY_RESEARCH_XP, pokemon_identity_traits
 from utils.pokeapi import PokeAPIClient, PokeAPIError
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ c = commands  # Temporary alias retained to keep legacy decorators readable.
 POKE_CONFIG = config.get("pokecord", {})
 exp_secs = max(1, int(POKE_CONFIG.get("exp_cooldown", 30)))
 DEFAULT_SPAWN_CHANNEL_ID = int(POKE_CONFIG.get("spawn_channel_id", 0) or 0)
+
 DATA_DIR = BASE_DIR / "db" / "pokecordData"
 IMAGE_DIR = DATA_DIR / "Images"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -107,6 +109,32 @@ def calcStat(base_stat: int, IV: int, level: int, EV: int, HP: bool = False):
     else:
         result = (((2 * base_stat + IV + ((EV ** (1 / 2)) / 4)) * level) / 100) + 5
     return result
+
+
+_SPEED_UP_NATURES = {"timid", "hasty", "jolly", "naive"}
+_SPEED_DOWN_NATURES = {"brave", "relaxed", "quiet", "sassy"}
+
+
+def battle_speed_stat(poke_data: dict, battle: "Battle | None" = None) -> int:
+    """Calculate the Speed stat used for turn order.
+
+    Uses the modern core stat formula: base stat + IV + EV contribution, level,
+    then nature. SpryteAI currently does not award per-stat EVs, so legacy
+    Pokémon default to 0 Speed EV unless a future `speed_ev` field is present.
+    Paralysis is applied by Battle.effective_speed().
+    """
+    base = max(1, int(poke_data.get("base_speed") or 1))
+    iv = max(0, min(31, int(poke_data.get("speed_iv") or 0)))
+    ev = max(0, min(252, int(poke_data.get("speed_ev") or 0)))
+    level = max(1, min(MAX_POKEMON_LEVEL, int(poke_data.get("lvl") or 1)))
+    raw = ((2 * base + iv + (ev // 4)) * level) // 100 + 5
+    nature = str(poke_data.get("nature") or "").casefold()
+    if nature in _SPEED_UP_NATURES:
+        raw = int(raw * 1.1)
+    elif nature in _SPEED_DOWN_NATURES:
+        raw = int(raw * 0.9)
+    raw = max(1, int(raw))
+    return battle.effective_speed(raw) if battle is not None else raw
 
 
 MAX_POKEMON_LEVEL = 100
@@ -636,6 +664,51 @@ def _status_label(value: object) -> str:
     return STATUS_LABELS.get(status, "✅ Healthy")
 
 
+SELF_KO_MOVES = {
+    "explosion",
+    "self-destruct",
+    "misty-explosion",
+    "memento",
+    "healing-wish",
+    "lunar-dance",
+    "final-gambit",
+}
+
+HALF_MAX_HP_RECOIL_MOVES = {
+    "mind-blown",
+    "steel-beam",
+    "chloroblast",
+}
+
+QUARTER_MAX_HP_RECOIL_MOVES = {
+    "struggle",
+}
+
+
+def _move_effect_text(move_data: dict) -> str:
+    parts: list[str] = []
+    for entry in move_data.get("effect_entries") or []:
+        if (entry.get("language") or {}).get("name") != "en":
+            continue
+        parts.extend([str(entry.get("effect") or ""), str(entry.get("short_effect") or "")])
+    return " ".join(parts).lower()
+
+
+def _battle_self_effect_note(result: dict, attacker_name: str) -> str:
+    notes: list[str] = []
+    healing = int(result.get("healing") or 0)
+    self_damage = int(result.get("self_damage") or 0)
+    self_effect = str(result.get("self_effect") or "")
+    if healing > 0:
+        notes.append(f"💚 **{attacker_name}** recovered **{healing} HP**.")
+    if self_damage > 0 and self_effect != "self-ko":
+        label = "recoil" if self_effect == "recoil" else "the move's backlash"
+        notes.append(f"💢 **{attacker_name}** took **{self_damage} damage** from {label}.")
+    if result.get("self_fainted"):
+        notes.append(f"💥 **{attacker_name} fainted after using {_pretty_move_name({'name': result.get('move', '')})}!**")
+    return " ".join(notes)
+
+
 class Battle:
     """Persistent current HP/status plus async move resolution."""
 
@@ -700,6 +773,7 @@ class Battle:
     async def attack(self, opponent, aPoke, dPoke, moveNum):
         move = json.loads(aPoke['moves'][moveNum - 1])
         moveData = await self.api.get_json(move['url'])
+        move_name = str(moveData.get('name') or move.get('name') or 'move')
         moveType = moveData['type']['name']
         STAB = 1.5 if moveType in aPoke['type'] else 1
         Type = 1
@@ -709,18 +783,27 @@ class Battle:
             for defending_type in dPoke['type']:
                 chart = effectiveness.get(defending_type.lower(), effectiveness.get(defending_type, {}))
                 Type *= chart.get(moveType.capitalize(), 1)
-            power = moveData.get('power') or 0
-            if damage_class == 'special':
-                attack_stat = aPoke['sp_attack']
-                defense_stat = dPoke['sp_defense']
-                burn = 1
+            if move_name == "final-gambit":
+                # Final Gambit deals damage equal to the user's current HP. If
+                # the target is immune to Fighting, the move fails and the user
+                # does not faint. Accuracy/protect are not modeled yet.
+                damage = int(self.health) if Type > 0 else 0
             else:
-                attack_stat = aPoke['attack']
-                defense_stat = dPoke['defense']
-                burn = 0.5 if self.status == "burn" else 1
-            damage = calcDMG(aPoke['lvl'], power, attack_stat, max(1, defense_stat),
-                             random.uniform(0.85, 1.0), aPoke['base_speed'], STAB=STAB, Type=Type, Burn=burn)
-            log.debug("Move=%s STAB=x%s effectiveness=x%s", moveData['name'], STAB, Type)
+                power = moveData.get('power') or 0
+                if damage_class == 'special':
+                    attack_stat = aPoke['sp_attack']
+                    defense_stat = dPoke['sp_defense']
+                    burn = 1
+                else:
+                    attack_stat = aPoke['attack']
+                    defense_stat = dPoke['defense']
+                    burn = 0.5 if self.status == "burn" else 1
+                damage = calcDMG(
+                    aPoke['lvl'], power, attack_stat, max(1, defense_stat),
+                    random.uniform(0.85, 1.0), aPoke['base_speed'],
+                    STAB=STAB, Type=Type, Burn=burn,
+                )
+            log.debug("Move=%s STAB=x%s effectiveness=x%s", move_name, STAB, Type)
             opponent.health -= damage
 
         applied_status = None
@@ -748,17 +831,83 @@ class Battle:
                 opponent.status_turns = random.randint(1, 3) if ailment == "sleep" else 0
                 applied_status = ailment
 
+        # PokéAPI exposes ordinary drain/recoil through move.meta.drain:
+        # positive values heal the user, negative values damage the user by a
+        # percentage of damage inflicted.  A few moves instead have fixed HP
+        # costs or deliberately knock the user out, so those are handled before
+        # the generic drain/recoil rule to avoid double-applying backlash.
+        self_damage = 0
+        healing = 0
+        self_effect = None
+        self_fainted = False
+        hp_before_self_effect = self.health
+        effect_text = _move_effect_text(moveData)
+
+        if move_name == "final-gambit":
+            self_ko = Type > 0
+        else:
+            self_ko = (
+                move_name in SELF_KO_MOVES
+                or "user faints" in effect_text
+                or "user will faint" in effect_text
+            )
+        if self_ko and self.health > 0:
+            self_damage = self.health
+            self.health = 0
+            self_effect = "self-ko"
+            self_fainted = True
+        elif move_name in HALF_MAX_HP_RECOIL_MOVES and self.health > 0:
+            requested = max(1, (self.max_health + 1) // 2)
+            before = self.health
+            self.health -= requested
+            self_damage = before - self.health
+            self_effect = "fixed-recoil"
+            self_fainted = before > 0 and self.health <= 0
+        elif move_name in QUARTER_MAX_HP_RECOIL_MOVES and self.health > 0:
+            requested = max(1, (self.max_health + 3) // 4)
+            before = self.health
+            self.health -= requested
+            self_damage = before - self.health
+            self_effect = "fixed-recoil"
+            self_fainted = before > 0 and self.health <= 0
+        else:
+            drain = meta.get("drain")
+            if isinstance(drain, (int, float)) and damage > 0:
+                if drain < 0 and self.health > 0:
+                    requested = max(1, round(damage * abs(float(drain)) / 100.0))
+                    before = self.health
+                    self.health -= requested
+                    self_damage = before - self.health
+                    self_effect = "recoil"
+                    self_fainted = before > 0 and self.health <= 0
+                elif drain > 0 and self.health > 0:
+                    requested = max(1, round(damage * float(drain) / 100.0))
+                    before = self.health
+                    self.health += requested
+                    healing = self.health - before
+                    if healing > 0:
+                        self_effect = "drain-heal"
+
+        log.debug(
+            "Move side effect=%s user_hp=%s->%s self_damage=%s healing=%s",
+            self_effect, hp_before_self_effect, self.health, self_damage, healing,
+        )
+
         return {
-            "move": moveData['name'],
+            "move": move_name,
             "damage": damage,
             "effectiveness": Type,
             "status": applied_status,
+            "self_damage": self_damage,
+            "healing": healing,
+            "self_effect": self_effect,
+            "self_fainted": self_fainted,
         }
 
 
 
 # PokéAPI's evolution item category is our preferred source, but the bot keeps a
-# canonical fallback catalog too.  This protects the shop from category-ID
+# canonical fallback catalog too.  This protects the Poké Mart from category-ID
 # changes, incomplete API price data, and evolution items that live in other
 # categories because they are held/trade items instead of direct-use items.
 SHOP_DIRECT_EVOLUTION_ITEMS = (
@@ -847,7 +996,7 @@ HEALING_ITEM_EFFECTS = {
     "lum-berry": {"cure": "any"},
 }
 
-# Bot-shop fallback prices.  PokéAPI's newest positive Poké Dollar purchase
+# Poké Mart fallback prices.  PokéAPI's newest positive Poké Dollar purchase
 # price always wins.  These values are only used when PokéAPI has no purchasable
 # price for an otherwise valid evolution item, which is common for version-
 # exclusive/reward items.  Keeping them here means the Discord game still has a
@@ -1011,7 +1160,7 @@ def _normalize_inventory(raw: object) -> dict[str, dict]:
 
 
 def _store_fallback_rows() -> list[list]:
-    """Canonical shop rows that exist even when PokéAPI is unavailable."""
+    """Canonical Poké Mart rows that exist even when PokéAPI is unavailable."""
     names = dict.fromkeys((*SHOP_DIRECT_EVOLUTION_ITEMS, *SHOP_HELD_EVOLUTION_ITEMS, *SHOP_MEDICINE_ITEMS, *SHOP_BERRY_ITEMS))
     rows = []
     for name in names:
@@ -1254,6 +1403,284 @@ class BattleMoveView(discord.ui.View):
         return True
 
     @discord.ui.button(label="Forfeit", style=discord.ButtonStyle.danger, emoji="🏳️", row=2)
+    async def forfeit(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.forfeited = True
+        self._disable_all()
+        self.stop()
+        await interaction.response.edit_message(view=self)
+
+    async def on_timeout(self):
+        self.forfeited = True
+        self._disable_all()
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except (discord.NotFound, discord.HTTPException):
+                pass
+
+
+class GymRosterPokemonSelect(discord.ui.Select):
+    def __init__(self, roster_view: "GymRosterBuilderView"):
+        self.roster_view = roster_view
+        options: list[discord.SelectOption] = []
+        for data in roster_view.page_candidates():
+            uid = int(data["uid"])
+            current_hp = int(
+                data.get("battle_hp")
+                if data.get("battle_hp") is not None
+                else data.get("hp") or 0
+            )
+            selected = uid in roster_view.selected_uids
+            locked = uid == roster_view.starter_uid
+            prefix = "🔒" if locked else ("✅" if selected else "➕")
+            label = f"{prefix} {data['name'].title()} · Lv.{data['lvl']} · UID {uid}"[:100]
+            status = _status_label(data.get("status")).replace("✅ ", "")
+            description = (
+                f"HP {current_hp}/{int(data.get('hp') or 1)} · {status} · "
+                f"IV {float(data.get('ivpercentage') or 0):.1f}%"
+            )[:100]
+            options.append(
+                discord.SelectOption(
+                    label=label,
+                    value=str(uid),
+                    description=description,
+                    emoji="✨" if data.get("shiny") else None,
+                )
+            )
+        super().__init__(
+            placeholder="Select a Pokémon to add/remove from your Gym roster…",
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        view = self.view
+        if not isinstance(view, GymRosterBuilderView):
+            return
+        await view.toggle_uid(interaction, int(self.values[0]))
+
+
+class GymRosterBuilderView(discord.ui.View):
+    PAGE_SIZE = 25
+
+    def __init__(
+        self,
+        player: discord.Member | discord.User,
+        candidates: list[dict],
+        starter_uid: int,
+        team_size: int,
+        *,
+        timeout: float = 120,
+    ):
+        super().__init__(timeout=timeout)
+        self.player = player
+        self.candidates = list(candidates)
+        self.candidate_map = {int(row["uid"]): row for row in self.candidates}
+        self.starter_uid = int(starter_uid)
+        self.team_size = max(1, min(6, int(team_size)))
+        self.selected_uids: list[int] = [self.starter_uid]
+        self.page = next(
+            (index // self.PAGE_SIZE for index, row in enumerate(self.candidates)
+             if int(row["uid"]) == self.starter_uid),
+            0,
+        )
+        self.confirmed = False
+        self.cancelled = False
+        self.message: discord.Message | None = None
+        self.roster_select: GymRosterPokemonSelect | None = None
+        self._install_select()
+        self._refresh_buttons()
+
+    @property
+    def max_page(self) -> int:
+        return max(0, (len(self.candidates) - 1) // self.PAGE_SIZE)
+
+    def page_candidates(self) -> list[dict]:
+        start = self.page * self.PAGE_SIZE
+        return self.candidates[start:start + self.PAGE_SIZE]
+
+    def _install_select(self) -> None:
+        if self.roster_select is not None:
+            self.remove_item(self.roster_select)
+        self.roster_select = GymRosterPokemonSelect(self)
+        self.add_item(self.roster_select)
+
+    def _refresh_buttons(self) -> None:
+        self.page = min(max(0, self.page), self.max_page)
+        self.previous_page.disabled = self.page <= 0
+        self.next_page.disabled = self.page >= self.max_page
+        self.confirm_roster.disabled = not self.selected_uids
+        self.confirm_roster.label = f"Confirm Roster ({len(self.selected_uids)}/{self.team_size})"
+
+    def _disable_all(self) -> None:
+        for child in self.children:
+            if hasattr(child, "disabled"):
+                child.disabled = True
+
+    def build_content(self) -> str:
+        lines = [
+            "🎒 **Build your Gym roster**",
+            f"Select Pokémon below to toggle them on/off. Your starter is locked in. "
+            f"Choose up to **{self.team_size}** Pokémon.",
+            f"Page **{self.page + 1}/{self.max_page + 1}** · "
+            f"Selected **{len(self.selected_uids)}/{self.team_size}**",
+            "",
+            "**Selected roster:**",
+        ]
+        for position, uid in enumerate(self.selected_uids, start=1):
+            data = self.candidate_map.get(uid)
+            if data is None:
+                continue
+            current_hp = int(
+                data.get("battle_hp")
+                if data.get("battle_hp") is not None
+                else data.get("hp") or 0
+            )
+            role = "🔴 Starter" if uid == self.starter_uid else f"{position}."
+            lines.append(
+                f"{role} **{data['name'].title()}** `#{uid}` · Lv.{data['lvl']} · "
+                f"HP {current_hp}/{int(data.get('hp') or 1)}"
+            )
+        return "\n".join(lines)[:1900]
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.player.id:
+            await interaction.response.send_message(
+                f"{self.player.display_name} is choosing this Gym roster.", ephemeral=True
+            )
+            return False
+        return True
+
+    async def toggle_uid(self, interaction: discord.Interaction, uid: int) -> None:
+        uid = int(uid)
+        if uid == self.starter_uid:
+            await interaction.response.send_message(
+                "Your starting Pokémon is locked into the roster. Choose another Pokémon to add/remove it.",
+                ephemeral=True,
+            )
+            return
+        if uid in self.selected_uids:
+            self.selected_uids.remove(uid)
+        else:
+            if len(self.selected_uids) >= self.team_size:
+                await interaction.response.send_message(
+                    f"Your Gym roster is full ({self.team_size}/{self.team_size}). "
+                    "Remove a Pokémon before adding another.",
+                    ephemeral=True,
+                )
+                return
+            self.selected_uids.append(uid)
+        self._install_select()
+        self._refresh_buttons()
+        await interaction.response.edit_message(content=self.build_content(), view=self)
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, emoji="⬅️", row=1)
+    async def previous_page(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.page -= 1
+        self._install_select()
+        self._refresh_buttons()
+        await interaction.response.edit_message(content=self.build_content(), view=self)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary, emoji="➡️", row=1)
+    async def next_page(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.page += 1
+        self._install_select()
+        self._refresh_buttons()
+        await interaction.response.edit_message(content=self.build_content(), view=self)
+
+    @discord.ui.button(label="Confirm Roster", style=discord.ButtonStyle.success, emoji="✅", row=2)
+    async def confirm_roster(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.confirmed = True
+        self._disable_all()
+        self.stop()
+        await interaction.response.edit_message(
+            content=self.build_content() + "\n\n✅ **Roster locked. Preparing the Gym battle…**",
+            view=self,
+        )
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, emoji="✖️", row=2)
+    async def cancel_roster(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.cancelled = True
+        self._disable_all()
+        self.stop()
+        await interaction.response.edit_message(
+            content="❌ Gym challenge cancelled while choosing a roster.", view=self
+        )
+
+    async def on_timeout(self):
+        self.cancelled = True
+        self._disable_all()
+        if self.message is not None:
+            try:
+                await self.message.edit(
+                    content=self.build_content() + "\n\n⌛ Roster selection timed out.",
+                    view=self,
+                )
+            except (discord.NotFound, discord.HTTPException):
+                pass
+
+
+class GymPokemonSelect(discord.ui.Select):
+    def __init__(self, candidates: list[dict]):
+        options: list[discord.SelectOption] = []
+        for entry in candidates[:25]:
+            data = entry["data"]
+            battle = entry["battle"]
+            uid = int(data["uid"])
+            status = _status_label(battle.status).replace("✅ ", "")
+            label = f"{data['name'].title()} · Lv.{data['lvl']} · UID {uid}"[:100]
+            description = f"HP {battle.health}/{battle.max_health} · {status}"[:100]
+            options.append(
+                discord.SelectOption(
+                    label=label,
+                    value=str(uid),
+                    description=description,
+                    emoji="✨" if data.get("shiny") else None,
+                )
+            )
+        super().__init__(
+            placeholder="Choose the next Pokémon…",
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=0,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        view = self.view
+        if not isinstance(view, GymSwitchView):
+            return
+        view.selected_uid = int(self.values[0])
+        view._disable_all()
+        view.stop()
+        await interaction.response.edit_message(view=view)
+
+
+class GymSwitchView(discord.ui.View):
+    def __init__(self, player: discord.Member | discord.User, candidates: list[dict], *, timeout: float = 60):
+        super().__init__(timeout=timeout)
+        self.player = player
+        self.selected_uid: int | None = None
+        self.forfeited = False
+        self.message: discord.Message | None = None
+        self.add_item(GymPokemonSelect(candidates))
+
+    def _disable_all(self):
+        for child in self.children:
+            if hasattr(child, "disabled"):
+                child.disabled = True
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.player.id:
+            await interaction.response.send_message(
+                f"{self.player.display_name} must choose the next Pokémon.", ephemeral=True
+            )
+            return False
+        return True
+
+    @discord.ui.button(label="Forfeit", style=discord.ButtonStyle.danger, emoji="🏳️", row=1)
     async def forfeit(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.forfeited = True
         self._disable_all()
@@ -1695,6 +2122,165 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         value = cfg.get("pokecord", {}) if isinstance(cfg, dict) else {}
         return value if isinstance(value, dict) else {}
 
+    async def _ensure_identity_profile(
+        self, community_id: int, owner_id: int, poke_data: dict, *, platform: str = "legacy"
+    ):
+        uid = int(poke_data["uid"])
+        existing = await db.get_pokemon_profile(community_id, owner_id, uid)
+        if existing is not None:
+            return existing
+        world = await db.get_world_state(community_id)
+        personality, temperament = pokemon_identity_traits(community_id, owner_id, uid)
+        return await db.ensure_pokemon_profile(
+            community_id, owner_id, uid,
+            dex_id=int(poke_data.get("index") or poke_data.get("dex_id") or 0),
+            species_name=str(poke_data.get("name") or "unknown"),
+            personality=personality, temperament=temperament,
+            origin_platform=platform,
+            origin_location=str(world["location"]),
+            origin_weather=str(world["weather"]),
+            origin_event="legacy-import" if platform == "legacy" else None,
+        )
+
+    async def _record_catch_progress(
+        self, community_id: int, player_id: int, poke_data: dict, source_data: dict, *, platform: str
+    ) -> None:
+        try:
+            world = await db.get_world_state(community_id)
+            personality, temperament = pokemon_identity_traits(community_id, player_id, int(poke_data["uid"]))
+            rarity = str(source_data.get("rarity") or "common").lower()
+            shiny = bool(poke_data.get("shiny") or source_data.get("shiny"))
+            species = str(source_data.get("name") or poke_data.get("name") or "unknown")
+            dex_id = int(source_data.get("dex_id") or source_data.get("id") or poke_data.get("index") or 0)
+            await db.ensure_pokemon_profile(
+                community_id, player_id, int(poke_data["uid"]),
+                dex_id=dex_id, species_name=species, personality=personality,
+                temperament=temperament, origin_platform=platform,
+                origin_location=str(world["location"]), origin_weather=str(world["weather"]),
+                origin_event=("mass-outbreak" if source_data.get("outbreak_id") else None),
+            )
+            shiny_text = " shiny" if shiny else ""
+            outbreak_note = " during a mass outbreak" if source_data.get("outbreak_id") else ""
+            await db.record_pokemon_memory(
+                community_id, player_id, int(poke_data["uid"]), "caught",
+                f"Met as a{shiny_text} {rarity} {species.replace('-', ' ').title()}{outbreak_note} in {str(world['location']).replace('-', ' ').title()}.",
+                metadata={
+                    "platform": platform, "rarity": rarity, "shiny": shiny,
+                    "weather": str(world["weather"]), "region": str(world["region"]),
+                    "outbreak_id": int(source_data.get("outbreak_id") or 0) or None,
+                },
+            )
+            await db.record_mastery_event(
+                community_id, player_id, dex_id, species,
+                "shiny_catch" if shiny else "catch",
+            )
+            research_xp = RARITY_RESEARCH_XP.get(rarity, 1) + (10 if shiny else 0)
+            world_after = await db.record_world_activity(
+                community_id, "catch", research_xp=research_xp, activity_score=1, amount=1
+            )
+
+            material_rewards = {
+                "common": 1, "uncommon": 2, "rare": 4,
+                "epic": 6, "legendary": 12, "mythical": 15,
+            }
+            materials = material_rewards.get(rarity, 1) + (10 if shiny else 0)
+            outbreak_id = int(source_data.get("outbreak_id") or 0)
+            if outbreak_id:
+                materials += 2
+                await db.record_outbreak_catch(community_id, outbreak_id)
+            await db.award_world_materials(community_id, player_id, materials)
+
+            # Community activity can naturally trigger a mass outbreak. Safari
+            # Zone upgrades make outbreaks happen more often and make the target
+            # species more likely to appear while the outbreak is active.
+            active_outbreak = await db.get_active_outbreak(community_id)
+            if active_outbreak is None and dex_id > 0:
+                safari_level = await db.get_facility_level(community_id, "safari-zone")
+                threshold = max(30, 80 - (safari_level * 5))
+                catch_count = int(world_after["catch_count"] or 0)
+                if catch_count > 0 and catch_count % threshold == 0:
+                    outbreak_chance = min(0.80, 0.30 + ((safari_level - 1) * 0.05))
+                    outbreak_shiny = min(2.5, 1.25 + ((safari_level - 1) * 0.10))
+                    await db.start_outbreak(
+                        community_id, dex_id, species,
+                        duration_seconds=45 * 60,
+                        encounter_chance=outbreak_chance,
+                        shiny_multiplier=outbreak_shiny,
+                        trigger_type="community-activity",
+                        metadata={"trigger_catch_count": catch_count, "safari_level": safari_level},
+                    )
+
+            if shiny or rarity in {"legendary", "mythical"}:
+                await db.add_world_event(
+                    community_id, "discovery",
+                    f"{'Shiny ' if shiny else ''}{species.replace('-', ' ').title()} discovered!",
+                    description=f"{platform.title()} trainer activity produced a notable community discovery.",
+                    metadata={
+                        "player_id": int(player_id), "uid": int(poke_data["uid"]),
+                        "dex_id": dex_id, "rarity": rarity, "shiny": shiny, "platform": platform,
+                    },
+                )
+        except Exception:
+            # Meta progression must never roll back or invalidate a successful catch.
+            log.exception("Unable to record living-world catch progression")
+
+    def _roll_world_spawn_rarity(self, world, timed_effects: dict | None = None) -> str:
+        weights = spawn_rarity_weights(self._pokecord_cfg())
+        research_level = max(1, min(20, int(world["research_level"] or 1)))
+        level_offset = research_level - 1
+        research_multipliers = {
+            "common": 1.0,
+            "uncommon": min(1.25, 1.0 + level_offset * 0.01),
+            "rare": min(1.50, 1.0 + level_offset * 0.025),
+            "epic": min(1.65, 1.0 + level_offset * 0.04),
+            "legendary": min(1.75, 1.0 + level_offset * 0.05),
+            "mythical": min(1.75, 1.0 + level_offset * 0.05),
+        }
+        for tier, multiplier in research_multipliers.items():
+            weights[tier] = max(0.0, float(weights.get(tier, 0.0)) * multiplier)
+
+        modifiers = db.json_object(world["modifiers"], field="community_world_state.modifiers")
+        custom = modifiers.get("rarity_multipliers", {})
+        if isinstance(custom, dict):
+            for tier, raw_multiplier in custom.items():
+                tier = str(tier).lower()
+                if tier not in weights:
+                    continue
+                try:
+                    multiplier = max(0.0, min(5.0, float(raw_multiplier)))
+                except (TypeError, ValueError):
+                    continue
+                weights[tier] *= multiplier
+        if isinstance(timed_effects, dict):
+            event_rarity = timed_effects.get("rarity_multipliers", {})
+            if isinstance(event_rarity, dict):
+                for tier, raw_multiplier in event_rarity.items():
+                    tier = str(tier).lower()
+                    if tier not in weights:
+                        continue
+                    try:
+                        multiplier = max(0.0, min(20.0, float(raw_multiplier)))
+                    except (TypeError, ValueError):
+                        continue
+                    weights[tier] *= multiplier
+
+        tiers = list(DEFAULT_RARITY_WEIGHTS)
+        return random.choices(tiers, weights=[weights.get(tier, 0.0) for tier in tiers], k=1)[0]
+
+    def _world_shiny_denominator(self, world, timed_effects: dict | None = None) -> int:
+        base = shiny_roll_denominator(self._pokecord_cfg())
+        modifiers = db.json_object(world["modifiers"], field="community_world_state.modifiers")
+        try:
+            multiplier = max(0.1, min(20.0, float(modifiers.get("shiny_multiplier", 1.0))))
+        except (TypeError, ValueError):
+            multiplier = 1.0
+        if isinstance(timed_effects, dict):
+            try:
+                multiplier *= max(0.1, min(20.0, float(timed_effects.get("shiny_multiplier", 1.0))))
+            except (TypeError, ValueError):
+                pass
+        return max(1, int(round(base / multiplier)))
+
     def _embed_footer(self) -> str:
         return str(self._pokecord_cfg().get("embed_footer") or f"Powered by {BRAND_NAME}")
 
@@ -1897,8 +2483,14 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         interaction.extras["community_id"] = community_id
 
         command_name = getattr(interaction.command, "name", "")
-        public_commands = {"catch", "release", "trade", "battle", "gym"}
-        ephemeral = command_name not in public_commands
+        public_commands = {"catch", "release", "trade"}
+        if command_name in {"battle", "gym"}:
+            routed_channel = await self._pokenav_log_channel(
+                interaction.guild, "battle" if command_name == "battle" else "gym"
+            )
+            ephemeral = routed_channel is not None
+        else:
+            ephemeral = command_name not in public_commands
         interaction.extras["pokecord_ephemeral"] = ephemeral
 
         if interaction.response.is_done():
@@ -2147,19 +2739,26 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             choices.append(app_commands.Choice(name=label[:100], value=item_name))
         return choices
 
-    async def _shop_item_choices(
+    async def _mart_item_choices(
         self,
         interaction: discord.Interaction,
         current: str,
     ) -> list[app_commands.Choice[str]]:
-        # The static catalog is immediately available. storeEmbed() may enrich
+        # The static catalog is immediately available. mart_embed() may enrich
         # prices from PokéAPI, but autocomplete never depends on the API.
         if self._store_cache is None or time.monotonic() - self._store_cache[0] >= 21600:
             try:
-                await asyncio.wait_for(self.storeEmbed(), timeout=2.25)
+                await asyncio.wait_for(self.mart_embed(), timeout=2.25)
             except Exception as exc:
                 log.debug("Shop autocomplete enrichment failed: %s", exc)
         rows = self._store_cache[1] if self._store_cache else _store_fallback_rows()
+        discount = 0.0
+        if interaction.guild is not None:
+            try:
+                community_id = await db.community_id_for_guild(interaction.guild)
+                _, discount = await self.mart_discount(community_id)
+            except Exception:
+                discount = 0.0
         needle = _canonical_item_name(current)
         choices: list[app_commands.Choice[str]] = []
         for name, cost in rows:
@@ -2167,9 +2766,11 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             searchable = f"{name} {pretty.lower()}"
             if needle and needle not in searchable:
                 continue
+            display_cost = max(1, int(round(int(cost) * (1.0 - discount))))
+            discount_tag = f" · -{discount * 100:.1f}%" if discount > 0 else ""
             choices.append(
                 app_commands.Choice(
-                    name=f"{pretty} · {int(cost):,} credits"[:100],
+                    name=f"{pretty} · {display_cost:,} credits{discount_tag}"[:100],
                     value=str(name),
                 )
             )
@@ -2885,6 +3486,26 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             user.id,
             orig_data["uid"],
         )
+        community_id = int(db.current_community_id or 0)
+        if community_id:
+            try:
+                await self._ensure_identity_profile(community_id, int(user.id), orig_data)
+                await db.evolve_pokemon_profile(
+                    community_id, int(user.id), int(orig_data["uid"]),
+                    dex_id=int(pokemon["id"]), species_name=str(pokemon["name"]),
+                )
+                await db.record_pokemon_memory(
+                    community_id, int(user.id), int(orig_data["uid"]), "evolution",
+                    f"Evolved from {str(orig_data['name']).title()} into {str(pokemon['name']).title()}.",
+                    metadata={"from": str(orig_data["name"]), "to": str(pokemon["name"]), "level": int(orig_data["lvl"])},
+                )
+                await db.add_pokemon_bond(community_id, int(user.id), int(orig_data["uid"]), 5)
+                await db.record_mastery_event(
+                    community_id, int(user.id), int(pokemon["id"]), str(pokemon["name"]), "evolution"
+                )
+            except Exception:
+                log.exception("Unable to record Pokémon evolution progression")
+
 
     async def itemEvolve(self, user, pokename, orig_data, _item):
         oldname = orig_data["name"]
@@ -2939,7 +3560,8 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         """
         guild = ctx.guild
         _user = ctx.author
-        owner_id = int(_user.id)
+        community_id, player_id = await db.resolve_discord_player(guild, _user)
+        owner_id = int(player_id)
         guild_id = int(guild.id)
 
         # Existing guild members do not emit on_member_join when SpryteAI is
@@ -2961,17 +3583,17 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
               '"name", "traded", "form", "ivpercentage", "friendship") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, ' \
               '$20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43)'
 
-        async with db.tenant_connection() as connection:
+        async with db.tenant_connection(community_id) as connection:
             async with connection.transaction():
                 uid_row = await connection.fetchrow(
                     '''
-                    INSERT INTO pokecord_user_state ("ownerid", "next_uid")
-                    VALUES ($1, 2)
-                    ON CONFLICT ("ownerid") DO UPDATE
+                    INSERT INTO pokecord_user_state (community_id, "ownerid", "next_uid")
+                    VALUES ($1, $2, 2)
+                    ON CONFLICT (community_id, "ownerid") DO UPDATE
                     SET "next_uid" = pokecord_user_state."next_uid" + 1
                     RETURNING "next_uid" - 1 AS "uid"
                     ''',
-                    owner_id,
+                    int(community_id), owner_id,
                 )
                 pokeData['uid'] = int(uid_row['uid'])
 
@@ -3015,6 +3637,8 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
                 )
                 await connection.execute(sql, *insert_args)
 
+        community_id = int(db.current_community_id or guild_id)
+        await self._record_catch_progress(community_id, owner_id, pokeData, value, platform="discord")
         return pokeData
 
     async def _save_player_catch(self, community_id: int, player_id: int, value: dict) -> dict:
@@ -3034,12 +3658,12 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             async with connection.transaction():
                 uid_row = await connection.fetchrow(
                     '''
-                    INSERT INTO pokecord_user_state ("ownerid", "next_uid")
-                    VALUES ($1, 2)
-                    ON CONFLICT ("ownerid") DO UPDATE
+                    INSERT INTO pokecord_user_state (community_id, "ownerid", "next_uid")
+                    VALUES ($1, $2, 2)
+                    ON CONFLICT (community_id, "ownerid") DO UPDATE
                     SET "next_uid" = pokecord_user_state."next_uid" + 1
                     RETURNING "next_uid" - 1 AS "uid"
-                    ''', owner_id,
+                    ''', int(community_id), owner_id,
                 )
                 pokeData['uid'] = int(uid_row['uid'])
                 await db.record_player_pokedex(
@@ -3061,6 +3685,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
                     movesList, value['name'], 0, pokeData['form'], ivPer, pokeData['friendship'],
                 )
                 await connection.execute(sql, *args)
+        await self._record_catch_progress(int(community_id), owner_id, pokeData, value, platform="twitch")
         return pokeData
 
     async def twitch_catch(
@@ -3399,12 +4024,12 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             "`/pokemon favorite uid:<uid>` / `/pokemon unfavorite uid:<uid>` — Manage favorites.\n"
             "`/pokemon dex [page]` — Browse your Pokédex with page controls.\n"
             "`/pokemon release uid:<uid> [confirm]` — Release a Pokémon for credits.\n"
-            "`/pokemon shop` / `/pokemon buy <item>` — Browse or buy items.\n"
+            "`/world mart` — Browse and buy items from the community Poké Mart.\n"
             "`/pokemon items` — View your bag.\n"
             "`/pokemon use`, `/pokemon give`, `/pokemon take` — Heal, cure, evolve, or manage held items.\n"
             "`/pokemon trade member:<user> your_uid:<uid> their_uid:<uid>` — Propose a trade; both trainers confirm with buttons.\n"
             "`/pokemon battle member:<user> your_uid:<uid> their_uid:<uid>` — Challenge a trainer and battle with move buttons.\n"
-            "`/pokemon gym region:<region> leader:<leader> pokemon_uid:<uid>` — Battle a scalable Gym Leader from Gen I–IX.\n"
+            "`/pokemon gym region:<region> leader:<leader> pokemon_uid:<uid>` — Pick a starter, build your Gym roster, then battle turn by turn and choose replacements when a Pokémon faints.\n"
             "`/pokemon badges [region]` — View your Gym wins and earned badges.\n"
             "`/pokemon latest`, `/pokemon next`, `/pokemon previous` — Browse your collection."
         )
@@ -3455,8 +4080,9 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
 
         users_sql = 'DELETE FROM pokecord_poke_data_scoped WHERE "uid" = $1 AND "ownerid" = $2'
         await helpers.transaction_postgresDatabase(users_sql, uid, ctx.author.id)
-        await helpers.add_money(ctx.author, ctx.guild, 100)
-        await ctx.send(f"{pokename.capitalize()} has been released. Farewell!\n100 credits added to your account!")
+        community_id, player_id = await db.resolve_discord_player(ctx.guild, ctx.author)
+        await db.change_player_credits(community_id, player_id, 100)
+        await ctx.send(f"{pokename.capitalize()} has been released. Farewell!\n100 credits added to your PokéNav wallet!")
 
     @app_commands.command(name="trade", description="Trade Pokémon with another member")
     async def blak_trade(self, interaction: discord.Interaction, member: discord.Member, your_uid: int, their_uid: int):
@@ -3611,15 +4237,37 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             notes.append(status_note)
         if result.get('status'):
             notes.append(f"{defender_data['name'].title()} is now {_status_label(result['status']).lower()}.")
+        self_note = _battle_self_effect_note(result, attacker_data['name'].title())
+        if self_note:
+            notes.append(self_note)
         residual = attacker.after_turn() if defender.health > 0 else ""
         if residual:
             notes.append(residual)
         suffix = (" " + " ".join(notes)) if notes else ""
         return f"**{attacker_data['name'].title()}** used **{move_name}** for **{result['damage']}** damage.{effectiveness_note}{suffix}"
 
+    async def _pokenav_log_channel(self, guild: discord.Guild, kind: str):
+        """Resolve the configured public PokéNav log channel for this community."""
+        try:
+            cfg = await db.get_community_config_for_guild(guild)
+        except Exception:
+            log.exception("Unable to load PokéNav routing for guild %s", guild.id)
+            return None
+        nav = cfg.get("pokenav", {}) if isinstance(cfg.get("pokenav"), dict) else {}
+        key = "battle_log_channel_id" if kind == "battle" else "gym_log_channel_id"
+        try:
+            channel_id = int(nav.get(key) or 0)
+        except (TypeError, ValueError):
+            channel_id = 0
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if isinstance(channel, (discord.TextChannel, discord.Thread)):
+            return channel
+        return None
+
     @app_commands.command(name="battle", description="Challenge another member to a Pokémon battle")
     async def blak_battle(self, interaction: discord.Interaction, member: discord.Member, your_uid: int, their_uid: int):
-        ctx = await self._slash_context(interaction, ephemeral=False)
+        battle_log_channel = await self._pokenav_log_channel(interaction.guild, "battle")
+        ctx = await self._slash_context(interaction, ephemeral=bool(battle_log_channel))
         """Interactive button-driven Pokémon battle."""
         if member.bot:
             await ctx.send("Bots cannot battle Pokémon.")
@@ -3646,6 +4294,18 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             await ctx.send(f"{member.mention}'s **{opponentPokeData['name'].title()}** has fainted and cannot battle.")
             return
 
+        async def public_send(content=None, **kwargs):
+            kwargs.pop("ephemeral", None)
+            if battle_log_channel is not None:
+                return await battle_log_channel.send(content=content, **kwargs)
+            return await ctx.send(content=content, ephemeral=False, **kwargs)
+
+        if battle_log_channel is not None:
+            await ctx.send(
+                f"⚔️ Your battle challenge is being logged in {battle_log_channel.mention}.",
+                ephemeral=True,
+            )
+
         summary = (
             f"⚔️ **Battle Challenge**\n"
             f"{ctx.author.mention}: **{authorPokeData['name'].title()}** (UID `{your_uid}`)\n"
@@ -3653,11 +4313,11 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             f"{member.mention}, accept the challenge?"
         )
         challenge = ConfirmationView([member], summary, timeout=60)
-        challenge_message = await ctx.send(content=challenge._status_text(), view=challenge)
+        challenge_message = await public_send(content=challenge._status_text(), view=challenge)
         challenge.message = challenge_message
         await challenge.wait()
         if challenge.decision is not True:
-            await ctx.send("Battle challenge declined or timed out.")
+            await public_send("Battle challenge declined or timed out.")
             return
 
         authorPoke = Battle(
@@ -3669,10 +4329,11 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             opponentPokeData.get('status'), opponentPokeData.get('status_turns', 0),
         )
         embed = await self.battleEmbed(authorPoke, opponentPoke, authorPokeData, opponentPokeData)
-        battle_message = await ctx.send(content="⚔️ Battle started!", embed=embed)
+        battle_message = await public_send(content="⚔️ Battle started!", embed=embed)
 
         winner = loser = None
         last_action = ""
+        battle_log: list[str] = []
         while authorPoke.health > 0 and opponentPoke.health > 0:
             if opponentPoke.effective_speed(opponentPokeData['speed']) > authorPoke.effective_speed(authorPokeData['speed']):
                 turn_order = [
@@ -3697,8 +4358,26 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
                     last_action = f"🏳️ {player.mention} forfeited or ran out of time."
                     break
                 last_action = action
+                battle_log.append(action)
                 embed = await self.battleEmbed(authorPoke, opponentPoke, authorPokeData, opponentPokeData)
+                if battle_log:
+                    embed.add_field(
+                        name="Battle Log",
+                        value="\n".join(f"• {line}" for line in battle_log[-6:])[:1024],
+                        inline=False,
+                    )
                 await battle_message.edit(content=last_action, embed=embed, view=None)
+                if defender.health <= 0 and attacker.health <= 0:
+                    await self._persist_two_battle_states(
+                        ctx.author.id, your_uid, authorPoke,
+                        member.id, their_uid, opponentPoke,
+                    )
+                    await battle_message.edit(
+                        content=f"{last_action}\n\n💥 **Double knockout! The battle ends in a draw.**",
+                        embed=embed,
+                        view=None,
+                    )
+                    return
                 if defender.health <= 0:
                     winner = player
                     loser = member if player.id == ctx.author.id else ctx.author
@@ -3716,7 +4395,34 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         )
 
         winner_data = authorPokeData if winner.id == ctx.author.id else opponentPokeData
+        loser_data = opponentPokeData if winner.id == ctx.author.id else authorPokeData
+        winner_owner = int(ctx.author.id if winner.id == ctx.author.id else member.id)
+        loser_owner = int(member.id if winner.id == ctx.author.id else ctx.author.id)
+        community_id = int(db.current_community_id or ctx.guild.id)
+        try:
+            await self._ensure_identity_profile(community_id, winner_owner, winner_data)
+            await self._ensure_identity_profile(community_id, loser_owner, loser_data)
+            await db.record_mastery_event(
+                community_id, winner_owner, int(winner_data["index"]), str(winner_data["name"]), "battle_win"
+            )
+            await db.record_mastery_event(
+                community_id, loser_owner, int(loser_data["index"]), str(loser_data["name"]), "battle"
+            )
+            await db.add_pokemon_bond(community_id, winner_owner, int(winner_data["uid"]), 3)
+            await db.add_pokemon_bond(community_id, loser_owner, int(loser_data["uid"]), 1)
+            await db.record_world_activity(community_id, "battle", research_xp=1, activity_score=2, amount=1)
+            await db.award_world_materials(community_id, winner_owner, 3)
+            await db.award_world_materials(community_id, loser_owner, 1)
+        except Exception:
+            log.exception("Unable to record PvP mastery/world progression")
+
         final_embed = await self.battleEmbed(authorPoke, opponentPoke, authorPokeData, opponentPokeData)
+        if battle_log:
+            final_embed.add_field(
+                name="Final Battle Log",
+                value="\n".join(f"• {line}" for line in battle_log[-8:])[:1024],
+                inline=False,
+            )
         await battle_message.edit(content=f"{last_action}\n\n🏆 {winner.mention} won the battle!", embed=final_embed, view=None)
         completed, old_name, pokename, levelup, level, evolved = await self.addExpLvlUp(winner, winner_data, True)
         try:
@@ -3727,10 +4433,15 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         except discord.Forbidden:
             pass
 
-        winner_credits, loser_credits = battleCredits(winner_data['lvl'])
-        await helpers.add_money(winner, ctx.guild, winner_credits)
-        await helpers.add_money(loser, ctx.guild, loser_credits)
-        await ctx.send(f"💰 {winner.mention} won **{winner_credits} credits** from {loser.mention}.")
+        winner_credits, _ = battleCredits(winner_data['lvl'])
+        community_id = int(db.current_community_id or await db.community_id_for_guild(ctx.guild))
+        _, winner_player = await db.resolve_discord_player(ctx.guild, winner)
+        _, loser_player = await db.resolve_discord_player(ctx.guild, loser)
+        transferred = await db.transfer_player_credits(community_id, loser_player, winner_player, winner_credits)
+        if transferred > 0:
+            await public_send(f"💰 {winner.mention} won **{transferred} credits** from {loser.mention}.")
+        else:
+            await public_send(f"💰 {winner.mention} won the battle, but {loser.mention} had no credits to lose.")
 
     async def _build_gym_pokemon(self, species: str, level: int, *, ace: bool = False) -> dict:
         pokemon = await self.api.pokemon(species)
@@ -3754,6 +4465,8 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             "base_special_attack": stats[3],
             "base_special_defense": stats[4],
             "base_speed": stats[5],
+            "speed_iv": iv,
+            "nature": "hardy",
             "hp": hp,
             "battle_hp": hp,
             "attack": int(calcStat(stats[1], iv, level, stats[1], False)),
@@ -3788,8 +4501,83 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             for defending_type in defender_data.get("type", []):
                 chart = effectiveness.get(defending_type.lower(), effectiveness.get(defending_type, {}))
                 type_multiplier *= chart.get(move_type.capitalize(), 1)
-            scored.append((power * stab * type_multiplier, index))
+            score = power * stab * type_multiplier
+            move_name = str(detail.get("name") or "")
+            meta = detail.get("meta") or {}
+            # The Leader understands that self-KO and recoil moves carry a cost;
+            # they remain valid options, but raw base power alone no longer makes
+            # Explosion the automatic choice whenever it is available.
+            if move_name in SELF_KO_MOVES or "user faints" in _move_effect_text(detail):
+                score *= 0.30
+            elif move_name in HALF_MAX_HP_RECOIL_MOVES:
+                score *= 0.55
+            elif move_name in QUARTER_MAX_HP_RECOIL_MOVES:
+                score *= 0.75
+            elif isinstance(meta.get("drain"), (int, float)) and meta.get("drain", 0) < 0:
+                score *= max(0.55, 1.0 - (abs(float(meta["drain"])) / 200.0))
+            scored.append((score, index))
         return max(scored)[1] if scored else 1
+
+    def _gym_team_size(self) -> int:
+        try:
+            configured = int(self._pokecord_cfg().get("gym_team_size", 6))
+        except (TypeError, ValueError):
+            configured = 6
+        return max(1, min(6, configured))
+
+    async def _gym_roster_candidates(self, owner_id: int) -> list[dict]:
+        rows = await db.fetch(
+            '''SELECT * FROM pokecord_poke_data_scoped
+               WHERE "ownerid"=$1
+                 AND COALESCE("battle_hp", "hp", 0) > 0
+               ORDER BY "selected" DESC, "starred" DESC, "lvl" DESC, "uid" ASC''',
+            int(owner_id),
+        )
+        return [dict(row) for row in rows]
+
+    async def _gym_team_entries(self, owner_id: int, roster_uids: list[int]) -> list[dict]:
+        """Build the exact Gym roster selected by the user, preserving selection order."""
+        cleaned = list(dict.fromkeys(int(uid) for uid in roster_uids))[:self._gym_team_size()]
+        if not cleaned:
+            return []
+        rows = await db.fetch(
+            '''SELECT * FROM pokecord_poke_data_scoped
+               WHERE "ownerid"=$1
+                 AND "uid" = ANY($2::INTEGER[])
+                 AND COALESCE("battle_hp", "hp", 0) > 0''',
+            int(owner_id), cleaned,
+        )
+        by_uid = {int(row["uid"]): dict(row) for row in rows}
+        entries: list[dict] = []
+        for uid in cleaned:
+            data = by_uid.get(uid)
+            if data is None:
+                continue
+            entries.append({
+                "data": data,
+                "battle": Battle(
+                    self.api,
+                    data["hp"],
+                    data.get("battle_hp"),
+                    data.get("status"),
+                    data.get("status_turns", 0),
+                ),
+                "used": uid == cleaned[0],
+            })
+        return entries
+
+
+    @staticmethod
+    def _gym_log_line(text: str) -> str:
+        cleaned = " ".join(str(text).split())
+        return cleaned if len(cleaned) <= 180 else cleaned[:177] + "…"
+
+    def _gym_action_delay(self) -> float:
+        try:
+            delay = float(self._pokecord_cfg().get("gym_action_delay_seconds", 1.0))
+        except (TypeError, ValueError):
+            delay = 1.0
+        return max(0.25, min(2.5, delay))
 
     async def _gym_battle_embed(
         self,
@@ -3801,11 +4589,20 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         region: str,
         defeated: int,
         total: int,
+        *,
+        player_team: list[dict] | None = None,
+        active_uid: int | None = None,
+        battle_log: list[str] | None = None,
+        round_no: int = 0,
     ) -> discord.Embed:
         region_name = GYM_REGION_META[region]["name"]
+        round_text = f" · Round {round_no}" if round_no else ""
         embed = discord.Embed(
             title=f"🏟️ {region_name} Gym — {leader['name']}",
-            description=f"**{leader['type']}-type specialist** · {defeated}/{total} Pokémon defeated",
+            description=(
+                f"**{leader['type']}-type specialist** · "
+                f"{defeated}/{total} Pokémon defeated{round_text}"
+            ),
             color=0xE6B800,
         )
         player_moves = "\n".join(
@@ -3814,22 +4611,129 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         ) or "No moves"
         embed.add_field(
             name=f"🎮 {player_data['name'].title()} · Lv. {player_data['lvl']}",
-            value=f"**HP:** {player_battle.health}/{player_data['hp']}\n**Status:** {_status_label(player_battle.status)}\n\n{player_moves}",
+            value=(
+                f"**HP:** {player_battle.health}/{player_battle.max_health}\n"
+                f"**Status:** {_status_label(player_battle.status)}\n\n{player_moves}"
+            ),
             inline=True,
         )
         embed.add_field(
             name=f"🏅 {leader_data['name'].title()} · Lv. {leader_data['lvl']}",
-            value=f"**HP:** {leader_battle.health}/{leader_data['hp']}\n**Status:** {_status_label(leader_battle.status)}\n**Type:** {' / '.join(t.title() for t in leader_data['type'])}",
+            value=(
+                f"**HP:** {leader_battle.health}/{leader_battle.max_health}\n"
+                f"**Status:** {_status_label(leader_battle.status)}\n"
+                f"**Type:** {' / '.join(t.title() for t in leader_data['type'])}"
+            ),
             inline=True,
         )
         remaining = max(0, total - defeated - (1 if leader_battle.health <= 0 else 0))
         embed.add_field(
             name="Leader Team",
-            value=f"{'✅' * defeated}{'🔴' if leader_battle.health > 0 else ''}{'⚪' * remaining}",
+            value=f"{'✅' * defeated}{'🔴' if leader_battle.health > 0 else '💀'}{'⚪' * remaining}",
             inline=False,
         )
-        embed.set_footer(text=self._embed_footer())
+
+        if player_team:
+            roster_lines: list[str] = []
+            for entry in player_team:
+                data = entry["data"]
+                battle = entry["battle"]
+                uid = int(data["uid"])
+                if battle.health <= 0:
+                    icon = "💀"
+                elif uid == active_uid:
+                    icon = "🔴"
+                elif entry.get("used"):
+                    icon = "🟡"
+                else:
+                    icon = "🟢"
+                roster_lines.append(
+                    f"{icon} **{data['name'].title()}** `#{uid}` · Lv.{data['lvl']} · "
+                    f"HP {battle.health}/{battle.max_health}"
+                )
+            embed.add_field(
+                name="Your Gym Team",
+                value="\n".join(roster_lines)[:1024] or "No usable Pokémon",
+                inline=False,
+            )
+
+        if battle_log:
+            rendered = "\n".join(f"• {self._gym_log_line(line)}" for line in battle_log[-6:])
+            embed.add_field(name="Battle Log", value=rendered[:1024] or "Battle started.", inline=False)
+
+        embed.set_footer(text="🔴 active · 🟢 ready · 🟡 used · 💀 fainted · " + self._embed_footer())
         return embed
+
+    async def _gym_move_priority(self, poke_data: dict, move_index: int) -> int:
+        raw_moves = list(poke_data.get("moves", []))[:4]
+        if move_index < 1 or move_index > len(raw_moves):
+            return 0
+        raw = raw_moves[move_index - 1]
+        move = json.loads(raw) if isinstance(raw, str) else raw
+        try:
+            detail = await self.api.get_json(move["url"])
+            return int(detail.get("priority") or 0)
+        except (KeyError, TypeError, ValueError, PokeAPIError, aiohttp.ClientError, asyncio.TimeoutError):
+            return 0
+
+    async def _gym_choose_player_move(
+        self, battle_message: discord.Message, player: discord.Member,
+        player_battle: Battle, leader_battle: Battle, player_data: dict, leader_data: dict,
+        leader: dict, region: str, defeated: int, total: int, *,
+        player_team: list[dict] | None = None, active_uid: int | None = None,
+        battle_log: list[str] | None = None, round_no: int = 0,
+    ) -> int | None:
+        embed = await self._gym_battle_embed(
+            player_battle, leader_battle, player_data, leader_data, leader, region, defeated, total,
+            player_team=player_team, active_uid=active_uid, battle_log=battle_log, round_no=round_no,
+        )
+        view = BattleMoveView(player, player_data["moves"], timeout=60)
+        view.message = battle_message
+        await battle_message.edit(
+            content=(
+                f"🎮 **Round {round_no} — choose your move.**\n"
+                f"{player.mention}, choose an attack for **{player_data['name'].title()}**."
+            ),
+            embed=embed,
+            view=view,
+        )
+        await view.wait()
+        if view.forfeited or view.selected_move is None:
+            return None
+        return int(view.selected_move)
+
+    async def _gym_turn_order(
+        self, player_data: dict, player_battle: Battle, player_move: int,
+        leader_data: dict, leader_battle: Battle, leader_move: int,
+    ) -> tuple[tuple[str, str], str]:
+        player_priority, leader_priority = await asyncio.gather(
+            self._gym_move_priority(player_data, player_move),
+            self._gym_move_priority(leader_data, leader_move),
+        )
+        player_speed = battle_speed_stat(player_data, player_battle)
+        leader_speed = battle_speed_stat(leader_data, leader_battle)
+
+        if player_priority != leader_priority:
+            player_first = player_priority > leader_priority
+            reason = (
+                f"⚡ Move priority: **{player_data['name'].title()} {player_priority:+d}** vs "
+                f"**{leader_data['name'].title()} {leader_priority:+d}** — "
+                f"**{player_data['name'].title() if player_first else leader_data['name'].title()} moves first.**"
+            )
+        elif player_speed != leader_speed:
+            player_first = player_speed > leader_speed
+            reason = (
+                f"⏱️ Speed: **{player_data['name'].title()} {player_speed}** vs "
+                f"**{leader_data['name'].title()} {leader_speed}** — "
+                f"**{player_data['name'].title() if player_first else leader_data['name'].title()} moves first.**"
+            )
+        else:
+            player_first = bool(random.getrandbits(1))
+            reason = (
+                f"⏱️ Speed tie at **{player_speed}** — "
+                f"**{player_data['name'].title() if player_first else leader_data['name'].title()} wins the tie.**"
+            )
+        return (("player", "leader") if player_first else ("leader", "player")), reason
 
     async def _gym_player_turn(
         self,
@@ -3843,28 +4747,49 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         region: str,
         defeated: int,
         total: int,
+        *,
+        player_team: list[dict] | None = None,
+        active_uid: int | None = None,
+        battle_log: list[str] | None = None,
+        round_no: int = 0,
+        selected_move: int | None = None,
     ) -> str | None:
         embed = await self._gym_battle_embed(
-            player_battle, leader_battle, player_data, leader_data, leader, region, defeated, total
+            player_battle, leader_battle, player_data, leader_data, leader, region, defeated, total,
+            player_team=player_team, active_uid=active_uid, battle_log=battle_log, round_no=round_no,
         )
         berry_note = await self._maybe_use_held_berry(player.id, player_data, player_battle)
         can_move, status_note = await player_battle.before_turn()
         if not can_move:
             residual = player_battle.after_turn()
-            pieces = [piece for piece in (berry_note, f"**{player_data['name'].title()}** {status_note}", residual) if piece]
+            pieces = [
+                piece for piece in (
+                    berry_note,
+                    f"**{player_data['name'].title()}** {status_note}",
+                    residual,
+                ) if piece
+            ]
+            if player_battle.health <= 0:
+                pieces.append(f"💥 **{player_data['name'].title()} fainted!**")
             return " ".join(pieces)
 
-        view = BattleMoveView(player, player_data["moves"], timeout=60)
-        view.message = battle_message
-        await battle_message.edit(
-            content=f"🎮 {player.mention}, choose a move for **{player_data['name'].title()}**.",
-            embed=embed,
-            view=view,
-        )
-        await view.wait()
-        if view.forfeited or view.selected_move is None:
-            return None
-        result = await player_battle.attack(leader_battle, player_data, leader_data, view.selected_move)
+        if selected_move is None:
+            view = BattleMoveView(player, player_data["moves"], timeout=60)
+            view.message = battle_message
+            await battle_message.edit(
+                content=(
+                    f"🎮 **Round {round_no} — your move.**\n"
+                    f"{player.mention}, choose an attack for **{player_data['name'].title()}**."
+                ),
+                embed=embed,
+                view=view,
+            )
+            await view.wait()
+            if view.forfeited or view.selected_move is None:
+                return None
+            selected_move = int(view.selected_move)
+
+        result = await player_battle.attack(leader_battle, player_data, leader_data, int(selected_move))
         note = ""
         if result["effectiveness"] > 1:
             note = " It's super effective!"
@@ -3877,53 +4802,169 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             extras.append(berry_note)
         if status_note:
             extras.append(status_note)
-        if result.get('status'):
-            extras.append(f"{leader_data['name'].title()} is now {_status_label(result['status']).lower()}.")
+        if result.get("status"):
+            extras.append(
+                f"{leader_data['name'].title()} is now {_status_label(result['status']).lower()}."
+            )
+        self_note = _battle_self_effect_note(result, player_data['name'].title())
+        if self_note:
+            extras.append(self_note)
         residual = player_battle.after_turn() if leader_battle.health > 0 else ""
         if residual:
             extras.append(residual)
         suffix = (" " + " ".join(extras)) if extras else ""
-        return f"**{player_data['name'].title()}** used **{_pretty_move_name({'name': result['move']})}** for **{result['damage']}** damage.{note}{suffix}"
+        action = (
+            f"⚔️ **{player_data['name'].title()}** used "
+            f"**{_pretty_move_name({'name': result['move']})}** and dealt **{result['damage']} damage**."
+            f"{note} {leader_data['name'].title()} has **{leader_battle.health}/{leader_battle.max_health} HP** remaining.{suffix}"
+        )
+        if leader_battle.health <= 0:
+            action += f"\n💥 **{leader_data['name'].title()} fainted!**"
+        if player_battle.health <= 0 and not result.get("self_fainted"):
+            action += f"\n💥 **{player_data['name'].title()} fainted from residual damage!**"
+        return action
 
-    async def _record_gym_win(self, guild_id: int, user_id: int, region: str, leader: dict) -> bool:
+    async def _gym_switch_prompt(
+        self,
+        battle_message: discord.Message,
+        player: discord.Member,
+        player_team: list[dict],
+        current_uid: int,
+        leader_battle: Battle,
+        leader_data: dict,
+        leader: dict,
+        region: str,
+        defeated: int,
+        total: int,
+        battle_log: list[str],
+        round_no: int,
+    ) -> int | None:
+        candidates = [
+            entry for entry in player_team
+            if int(entry["data"]["uid"]) != int(current_uid) and entry["battle"].health > 0
+        ]
+        if not candidates:
+            return None
+        current = next(
+            entry for entry in player_team if int(entry["data"]["uid"]) == int(current_uid)
+        )
+        view = GymSwitchView(player, candidates, timeout=60)
+        view.message = battle_message
+        embed = await self._gym_battle_embed(
+            current["battle"], leader_battle, current["data"], leader_data, leader, region,
+            defeated, total, player_team=player_team, active_uid=current_uid,
+            battle_log=battle_log, round_no=round_no,
+        )
+        await battle_message.edit(
+            content=(
+                f"💥 **{current['data']['name'].title()} fainted!**\n"
+                f"🔄 {player.mention}, choose your next Pokémon."
+            ),
+            embed=embed,
+            view=view,
+        )
+        await view.wait()
+        if view.forfeited or view.selected_uid is None:
+            return None
+        return int(view.selected_uid)
+
+    async def _persist_gym_team(self, owner_id: int, player_team: list[dict]) -> None:
+        for entry in player_team:
+            if entry.get("used"):
+                await self._save_battle_state(
+                    int(owner_id), int(entry["data"]["uid"]), entry["battle"]
+                )
+
+    async def _record_gym_win(self, community_id: int, user_id: int, region: str, leader: dict) -> bool:
         existing = await db.fetchrow(
             '''SELECT wins FROM pokecord_gym_badges
-               WHERE "ServerID"=$1 AND "UserID"=$2 AND region=$3 AND leader=$4''',
-            guild_id, user_id, region, leader["key"],
+               WHERE community_id=$1 AND player_id=$2 AND region=$3 AND leader=$4''',
+            community_id, user_id, region, leader["key"],
         )
         now = int(time.time())
         await db.execute(
             '''INSERT INTO pokecord_gym_badges
-               ("ServerID", "UserID", region, leader, badge, wins, first_won_at, last_won_at)
+               (community_id, player_id, region, leader, badge, wins, first_won_at, last_won_at)
                VALUES ($1, $2, $3, $4, $5, 1, $6, $6)
-               ON CONFLICT ("ServerID", "UserID", region, leader)
+               ON CONFLICT (community_id, player_id, region, leader)
                DO UPDATE SET wins = pokecord_gym_badges.wins + 1,
                              badge = EXCLUDED.badge,
                              last_won_at = EXCLUDED.last_won_at''',
-            guild_id, user_id, region, leader["key"], leader["badge"], now,
+            community_id, user_id, region, leader["key"], leader["badge"], now,
         )
         return existing is None
 
-    @app_commands.command(name="gym", description="Battle a Gym Leader from any generation")
+    @app_commands.command(name="gym", description="Choose a roster and battle a Gym Leader turn by turn")
     @app_commands.choices(region=GYM_REGION_CHOICES)
     async def gym_battle(self, interaction: discord.Interaction, region: str, leader: str, pokemon_uid: int):
-        ctx = await self._slash_context(interaction, ephemeral=False)
+        gym_log_channel = await self._pokenav_log_channel(interaction.guild, "gym")
+        ctx = await self._slash_context(interaction, ephemeral=bool(gym_log_channel))
         leader_data = GYM_LEADER_INDEX.get(region, {}).get(str(leader).lower())
         if leader_data is None:
             await ctx.send("Choose a valid Gym Leader from the autocomplete list.")
             return
 
-        player_data = await helpers.query_postgresDatabase(
+        starting_data = await helpers.query_postgresDatabase(
             'SELECT * FROM pokecord_poke_data_scoped WHERE "uid"=$1 AND "ownerid"=$2',
             pokemon_uid, ctx.author.id,
         )
-        if player_data is None:
+        if starting_data is None:
             await ctx.send(f"You do not own a Pokémon with UID `{pokemon_uid}`.")
             return
-        player_current_hp = int(player_data.get('battle_hp') if player_data.get('battle_hp') is not None else player_data['hp'])
-        if player_current_hp <= 0:
-            await ctx.send(f"Your **{player_data['name'].title()}** has fainted. Use a Revive before challenging a Gym.")
+        starting_hp = int(
+            starting_data.get('battle_hp')
+            if starting_data.get('battle_hp') is not None
+            else starting_data['hp']
+        )
+        if starting_hp <= 0:
+            await ctx.send(
+                f"Your **{starting_data['name'].title()}** has fainted. Use a Revive before challenging a Gym."
+            )
             return
+
+        roster_candidates = await self._gym_roster_candidates(ctx.author.id)
+        if not roster_candidates:
+            await ctx.send("You do not have any healthy Pokémon available for this Gym challenge.")
+            return
+        if not any(int(row["uid"]) == int(pokemon_uid) for row in roster_candidates):
+            await ctx.send("Your selected starting Pokémon is no longer healthy enough to battle.")
+            return
+
+        roster_view = GymRosterBuilderView(
+            ctx.author,
+            roster_candidates,
+            int(pokemon_uid),
+            self._gym_team_size(),
+            timeout=120,
+        )
+        roster_message = await ctx.send(content=roster_view.build_content(), view=roster_view)
+        roster_view.message = roster_message
+        await roster_view.wait()
+        if not roster_view.confirmed or roster_view.cancelled:
+            return
+
+        player_team = await self._gym_team_entries(ctx.author.id, roster_view.selected_uids)
+        if not player_team:
+            await roster_message.edit(
+                content="Your selected Gym roster is no longer available. Try the challenge again.",
+                view=None,
+            )
+            return
+        active_entry = next(
+            (entry for entry in player_team if int(entry["data"]["uid"]) == int(pokemon_uid)),
+            None,
+        )
+        if active_entry is None:
+            await roster_message.edit(
+                content="Your selected starting Pokémon could not be added to the Gym roster.",
+                view=None,
+            )
+            return
+
+        active_uid = int(pokemon_uid)
+        player_data = active_entry["data"]
+        player_battle = active_entry["battle"]
+        active_entry["used"] = True
 
         player_level = max(5, min(MAX_POKEMON_LEVEL, int(player_data["lvl"])))
         difficulty_offset = max(-2, min(4, int(leader_data["order"]) - 4))
@@ -3944,53 +4985,189 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             await ctx.send("The Gym Leader couldn't prepare their team right now. Try again shortly.")
             return
 
+        if len(built) != len(species_team):
+            log.error(
+                "Gym team build mismatch for %s: configured=%s built=%s",
+                leader_data["name"], len(species_team), len(built),
+            )
+            await ctx.send("The Gym Leader's full roster could not be prepared. Try again shortly.")
+            return
+
         region_name = GYM_REGION_META[region]["name"]
+        roster_text = ", ".join(
+            f"{entry['data']['name'].title()} `#{entry['data']['uid']}`"
+            for entry in player_team
+        )
         intro = (
             f"🏟️ **{region_name} Gym Challenge**\n"
             f"{ctx.author.mention} vs **{leader_data['name']}**, {leader_data['type']}-type specialist\n"
-            f"Your Pokémon: **{player_data['name'].title()}** · Lv. {player_level}\n"
-            f"Leader team: **{len(built)} Pokémon** · Ace Lv. **{ace_level}**"
+            f"🔴 Starting Pokémon: **{player_data['name'].title()}** · Lv. {player_level}\n"
+            f"🎒 Your roster ({len(player_team)}): {roster_text}\n"
+            f"🏅 Leader team: **{len(built)} Pokémon** · Ace Lv. **{ace_level}**\n"
+            f"📋 Leader roster: " + " → ".join(p['name'].title() for p in built)
         )
-        battle_message = await ctx.send(content=intro)
-        player_battle = Battle(
-            self.api, player_data["hp"], player_data.get("battle_hp"),
-            player_data.get("status"), player_data.get("status_turns", 0),
-        )
+        if gym_log_channel is not None:
+            await roster_message.edit(
+                content=f"✅ Roster confirmed. Your Gym challenge is being logged in {gym_log_channel.mention}.",
+                embed=None,
+                view=None,
+            )
+            battle_message = await gym_log_channel.send(content=intro)
+        else:
+            battle_message = roster_message
+            await battle_message.edit(content=intro, embed=None, view=None)
         defeated = 0
-        last_action = ""
+        round_no = 0
+        battle_log: list[str] = [
+            f"{ctx.author.display_name} sent out {player_data['name'].title()}.",
+        ]
+        action_delay = self._gym_action_delay()
 
-        for gym_index, gym_pokemon in enumerate(built):
+        gym_index = 0
+        while gym_index < len(built):
+            gym_pokemon = built[gym_index]
             leader_battle = Battle(self.api, gym_pokemon["hp"], gym_pokemon["hp"])
-            while player_battle.health > 0 and leader_battle.health > 0:
-                player_first = player_battle.effective_speed(player_data["speed"]) >= leader_battle.effective_speed(gym_pokemon["speed"])
-                turn_order = ("player", "leader") if player_first else ("leader", "player")
+            sendout = (
+                f"🏅 **{leader_data['name']} sends out {gym_pokemon['name'].title()}** "
+                f"(Lv. {gym_pokemon['lvl']})!"
+            )
+            battle_log.append(sendout)
+            opening_embed = await self._gym_battle_embed(
+                player_battle, leader_battle, player_data, gym_pokemon,
+                leader_data, region, defeated, len(built),
+                player_team=player_team, active_uid=active_uid,
+                battle_log=battle_log, round_no=round_no,
+            )
+            await battle_message.edit(content=sendout, embed=opening_embed, view=None)
+            await asyncio.sleep(action_delay)
+
+            while leader_battle.health > 0:
+                # A fainted trainer Pokémon no longer ends the whole challenge.
+                # Pause the battle and let the trainer choose a surviving team member.
+                if player_battle.health <= 0:
+                    await self._save_battle_state(ctx.author.id, active_uid, player_battle)
+                    viable = [
+                        entry for entry in player_team
+                        if int(entry["data"]["uid"]) != active_uid and entry["battle"].health > 0
+                    ]
+                    if not viable:
+                        await self._persist_gym_team(ctx.author.id, player_team)
+                        final_embed = await self._gym_battle_embed(
+                            player_battle, leader_battle, player_data, gym_pokemon,
+                            leader_data, region, defeated, len(built),
+                            player_team=player_team, active_uid=active_uid,
+                            battle_log=battle_log, round_no=round_no,
+                        )
+                        await battle_message.edit(
+                            content=(
+                                f"💥 **{player_data['name'].title()} fainted!**\n"
+                                f"❌ {ctx.author.mention} has no Pokémon left able to battle. "
+                                f"**{leader_data['name']} wins the Gym challenge.**"
+                            ),
+                            embed=final_embed,
+                            view=None,
+                        )
+                        return
+
+                    selected_uid = await self._gym_switch_prompt(
+                        battle_message, ctx.author, player_team, active_uid,
+                        leader_battle, gym_pokemon, leader_data, region,
+                        defeated, len(built), battle_log, round_no,
+                    )
+                    if selected_uid is None:
+                        await self._persist_gym_team(ctx.author.id, player_team)
+                        await battle_message.edit(
+                            content=f"🏳️ {ctx.author.mention} forfeited the Gym challenge while choosing the next Pokémon.",
+                            view=None,
+                        )
+                        return
+
+                    active_uid = int(selected_uid)
+                    active_entry = next(
+                        entry for entry in player_team
+                        if int(entry["data"]["uid"]) == active_uid
+                    )
+                    active_entry["used"] = True
+                    player_data = active_entry["data"]
+                    player_battle = active_entry["battle"]
+                    switch_line = (
+                        f"🔄 **{ctx.author.display_name} sends out {player_data['name'].title()}** "
+                        f"(Lv. {player_data['lvl']})!"
+                    )
+                    battle_log.append(switch_line)
+                    switch_embed = await self._gym_battle_embed(
+                        player_battle, leader_battle, player_data, gym_pokemon,
+                        leader_data, region, defeated, len(built),
+                        player_team=player_team, active_uid=active_uid,
+                        battle_log=battle_log, round_no=round_no,
+                    )
+                    await battle_message.edit(content=switch_line, embed=switch_embed, view=None)
+                    await asyncio.sleep(action_delay)
+
+                round_no += 1
+                player_move = await self._gym_choose_player_move(
+                    battle_message, ctx.author, player_battle, leader_battle,
+                    player_data, gym_pokemon, leader_data, region, defeated, len(built),
+                    player_team=player_team, active_uid=active_uid,
+                    battle_log=battle_log, round_no=round_no,
+                )
+                if player_move is None:
+                    await self._persist_gym_team(ctx.author.id, player_team)
+                    await battle_message.edit(
+                        content=f"🏳️ {ctx.author.mention} forfeited the Gym challenge.",
+                        view=None,
+                    )
+                    return
+                leader_move = await self._gym_ai_move(gym_pokemon, player_data)
+                turn_order, order_note = await self._gym_turn_order(
+                    player_data, player_battle, player_move,
+                    gym_pokemon, leader_battle, leader_move,
+                )
+                battle_log.append(order_note)
+                order_embed = await self._gym_battle_embed(
+                    player_battle, leader_battle, player_data, gym_pokemon,
+                    leader_data, region, defeated, len(built),
+                    player_team=player_team, active_uid=active_uid,
+                    battle_log=battle_log, round_no=round_no,
+                )
+                await battle_message.edit(content=order_note, embed=order_embed, view=None)
+                await asyncio.sleep(action_delay)
 
                 for actor in turn_order:
                     if player_battle.health <= 0 or leader_battle.health <= 0:
                         break
+
                     if actor == "player":
                         action = await self._gym_player_turn(
                             battle_message, ctx.author, player_battle, leader_battle,
                             player_data, gym_pokemon, leader_data, region, defeated, len(built),
+                            player_team=player_team, active_uid=active_uid,
+                            battle_log=battle_log, round_no=round_no,
+                            selected_move=player_move,
                         )
                         if action is None:
-                            await self._save_battle_state(ctx.author.id, pokemon_uid, player_battle)
+                            await self._persist_gym_team(ctx.author.id, player_team)
                             await battle_message.edit(
                                 content=f"🏳️ {ctx.author.mention} forfeited the Gym challenge.",
                                 view=None,
                             )
                             return
-                        last_action = action
                     else:
                         can_move, status_note = await leader_battle.before_turn()
                         if not can_move:
                             residual = leader_battle.after_turn()
-                            last_action = f"**{leader_data['name']}'s {gym_pokemon['name'].title()}** {status_note}"
+                            action = (
+                                f"🏅 **{leader_data['name']}'s {gym_pokemon['name'].title()}** "
+                                f"{status_note}"
+                            )
                             if residual:
-                                last_action += f" {residual}"
+                                action += f" {residual}"
+                            if leader_battle.health <= 0:
+                                action += f"\n💥 **{gym_pokemon['name'].title()} fainted!**"
                         else:
-                            move_index = await self._gym_ai_move(gym_pokemon, player_data)
-                            result = await leader_battle.attack(player_battle, gym_pokemon, player_data, move_index)
+                            result = await leader_battle.attack(
+                                player_battle, gym_pokemon, player_data, leader_move
+                            )
                             note = ""
                             if result["effectiveness"] > 1:
                                 note = " It's super effective!"
@@ -4001,58 +5178,172 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
                             extras = []
                             if status_note:
                                 extras.append(status_note)
-                            if result.get('status'):
-                                extras.append(f"{player_data['name'].title()} is now {_status_label(result['status']).lower()}.")
+                            if result.get("status"):
+                                extras.append(
+                                    f"{player_data['name'].title()} is now "
+                                    f"{_status_label(result['status']).lower()}."
+                                )
+                            self_note = _battle_self_effect_note(
+                                result, gym_pokemon['name'].title()
+                            )
+                            if self_note:
+                                extras.append(self_note)
                             residual = leader_battle.after_turn() if player_battle.health > 0 else ""
                             if residual:
                                 extras.append(residual)
                             suffix = (" " + " ".join(extras)) if extras else ""
-                            last_action = (
-                                f"**{leader_data['name']}'s {gym_pokemon['name'].title()}** used "
-                                f"**{_pretty_move_name({'name': result['move']})}** for **{result['damage']}** damage.{note}{suffix}"
+                            action = (
+                                f"🏅 **{leader_data['name']}'s {gym_pokemon['name'].title()}** used "
+                                f"**{_pretty_move_name({'name': result['move']})}** and dealt "
+                                f"**{result['damage']} damage**.{note} "
+                                f"{player_data['name'].title()} has "
+                                f"**{player_battle.health}/{player_battle.max_health} HP** remaining.{suffix}"
                             )
+                            if player_battle.health <= 0:
+                                action += f"\n💥 **{player_data['name'].title()} fainted!**"
+                            if leader_battle.health <= 0 and not result.get("self_fainted"):
+                                action += f"\n💥 **{gym_pokemon['name'].title()} fainted from residual damage!**"
 
-                    embed = await self._gym_battle_embed(
+                    battle_log.append(action)
+                    action_embed = await self._gym_battle_embed(
                         player_battle, leader_battle, player_data, gym_pokemon,
                         leader_data, region, defeated, len(built),
+                        player_team=player_team, active_uid=active_uid,
+                        battle_log=battle_log, round_no=round_no,
                     )
-                    await battle_message.edit(content=last_action, embed=embed, view=None)
+                    await battle_message.edit(content=action, embed=action_embed, view=None)
+                    await asyncio.sleep(action_delay)
 
-            if player_battle.health <= 0:
-                await self._save_battle_state(ctx.author.id, pokemon_uid, player_battle)
-                final_embed = await self._gym_battle_embed(
+                    if player_battle.health <= 0 or leader_battle.health <= 0:
+                        break
+
+            # Advance the Leader roster only after the current Pokémon is actually fainted.
+            if leader_battle.health > 0:
+                log.error(
+                    "Gym roster state error for %s: attempted to advance past %s at %s HP",
+                    leader_data["name"], gym_pokemon["name"], leader_battle.health,
+                )
+                continue
+
+            defeated += 1
+            gym_index += 1
+            if gym_index < len(built):
+                next_pokemon = built[gym_index]
+                transition = (
+                    f"✅ **{gym_pokemon['name'].title()} is unable to continue.**\n"
+                    f"🏅 **{leader_data['name']} has {len(built) - gym_index} Pokémon remaining and "
+                    f"is sending out {next_pokemon['name'].title()} next…**"
+                )
+                battle_log.append(
+                    f"{leader_data['name']} sends out Pokémon {gym_index + 1}/{len(built)}: "
+                    f"{next_pokemon['name'].title()}."
+                )
+                transition_embed = await self._gym_battle_embed(
                     player_battle, leader_battle, player_data, gym_pokemon,
                     leader_data, region, defeated, len(built),
+                    player_team=player_team, active_uid=active_uid,
+                    battle_log=battle_log, round_no=round_no,
+                )
+                await battle_message.edit(content=transition, embed=transition_embed, view=None)
+                await asyncio.sleep(action_delay)
+
+        # If the final action knocked out both the Leader's last Pokémon and
+        # the challenger's last usable Pokémon (for example Explosion), the
+        # challenge ends as a double knockout rather than awarding a badge.
+        if player_battle.health <= 0:
+            remaining_player_team = [
+                entry for entry in player_team
+                if int(entry["data"]["uid"]) != int(active_uid) and entry["battle"].health > 0
+            ]
+            if not remaining_player_team:
+                await self._persist_gym_team(ctx.author.id, player_team)
+                final_embed = await self._gym_battle_embed(
+                    player_battle, leader_battle, player_data, built[-1],
+                    leader_data, region, defeated, len(built),
+                    player_team=player_team, active_uid=active_uid,
+                    battle_log=battle_log, round_no=round_no,
                 )
                 await battle_message.edit(
-                    content=f"💥 **{leader_data['name']}** defeated {ctx.author.mention}. Train up and challenge the Gym again!",
+                    content=(
+                        "💥 **Double knockout!** Both sides are out of usable Pokémon.\n"
+                        f"The Gym challenge ends without a badge. Heal your team and challenge "
+                        f"**{leader_data['name']}** again."
+                    ),
                     embed=final_embed,
                     view=None,
                 )
                 return
 
-            defeated += 1
-            if gym_index < len(built) - 1:
-                next_pokemon = built[gym_index + 1]
-                await battle_message.edit(
-                    content=(
-                        f"✅ **{gym_pokemon['name'].title()}** fainted! "
-                        f"{leader_data['name']} sends out **{next_pokemon['name'].title()}**!"
-                    ),
-                    view=None,
+        await self._persist_gym_team(ctx.author.id, player_team)
+        first_win = await self._record_gym_win(int(db.current_community_id or ctx.guild.id), ctx.author.id, region, leader_data)
+        community_id = int(db.current_community_id or ctx.guild.id)
+        used_entries = [entry for entry in player_team if entry.get("used")]
+        try:
+            for entry in used_entries:
+                used_data = entry["data"]
+                await self._ensure_identity_profile(community_id, int(ctx.author.id), used_data)
+                await db.record_mastery_event(
+                    community_id, int(ctx.author.id), int(used_data["index"]),
+                    str(used_data["name"]), "gym_win"
                 )
-                await asyncio.sleep(1)
+                await db.add_pokemon_bond(
+                    community_id, int(ctx.author.id), int(used_data["uid"]),
+                    8 if int(used_data["uid"]) == active_uid and first_win else 4,
+                )
+                await db.record_pokemon_memory(
+                    community_id, int(ctx.author.id), int(used_data["uid"]), "gym-victory",
+                    f"Battled through {leader_data['name']}'s Gym team and "
+                    f"{'earned' if first_win else 'defended'} the {leader_data['badge']}.",
+                    metadata={
+                        "region": region,
+                        "leader": leader_data["key"],
+                        "badge": leader_data["badge"],
+                        "first_win": bool(first_win),
+                        "team_size": len(used_entries),
+                    },
+                )
+            await db.record_world_activity(
+                community_id, "battle", research_xp=3, activity_score=3, amount=1
+            )
+            await db.award_world_materials(
+                community_id, int(ctx.author.id), 10 if first_win else 4
+            )
+            if first_win:
+                await db.add_world_event(
+                    community_id, "gym-victory", f"{leader_data['badge']} earned!",
+                    description=(
+                        f"A community trainer defeated {leader_data['name']} "
+                        f"in the {region.title()} circuit."
+                    ),
+                    metadata={
+                        "player_id": int(ctx.author.id),
+                        "leader": leader_data["key"],
+                        "region": region,
+                        "pokemon_used": [int(entry["data"]["uid"]) for entry in used_entries],
+                    },
+                )
+        except Exception:
+            log.exception("Unable to record Gym mastery/world progression")
 
-        await self._save_battle_state(ctx.author.id, pokemon_uid, player_battle)
-        first_win = await self._record_gym_win(ctx.guild.id, ctx.author.id, region, leader_data)
         reward = (player_level * 100) + (int(leader_data["order"]) * 250) + (1000 if first_win else 0)
-        await helpers.add_money(ctx.author, ctx.guild, reward)
-        _, old_name, new_name, levelup, new_level, evolved = await self.addExpLvlUp(ctx.author, player_data, True)
+        gym_facility_level = await db.get_facility_level(community_id, "community-gym")
+        gym_reward_multiplier = 1.0 + (max(0, gym_facility_level - 1) * 0.03)
+        reward = max(1, int(round(reward * gym_reward_multiplier)))
+        _, gym_player_id = await db.resolve_discord_player(ctx.guild, ctx.author)
+        await db.change_player_credits(community_id, gym_player_id, reward)
+        _, old_name, new_name, levelup, new_level, evolved = await self.addExpLvlUp(
+            ctx.author, player_data, True
+        )
 
-        badge_text = f"🏅 **{leader_data['badge']} earned!**" if first_win else f"🏅 **{leader_data['badge']} defended again!**"
+        badge_text = (
+            f"🏅 **{leader_data['badge']} earned!**"
+            if first_win
+            else f"🏅 **{leader_data['badge']} defended again!**"
+        )
         progress = await db.fetchrow(
-            'SELECT COUNT(*) AS total FROM pokecord_gym_badges WHERE "ServerID"=$1 AND "UserID"=$2 AND region=$3',
-            ctx.guild.id, ctx.author.id, region,
+            'SELECT COUNT(*) AS total FROM pokecord_gym_badges '
+            'WHERE community_id=$1 AND player_id=$2 AND region=$3',
+            int(db.current_community_id or ctx.guild.id), ctx.author.id, region,
         )
         count = int(progress["total"]) if progress else 0
         extras = ""
@@ -4060,17 +5351,26 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             extras = f"\n✨ Your {old_name} evolved into **{new_name.title()}**!"
         elif levelup:
             extras = f"\n⬆️ **{new_name.title()}** reached level **{new_level}**!"
+
+        survivors = sum(1 for entry in player_team if entry["battle"].health > 0)
         final_embed = discord.Embed(
             title=f"🏆 {region_name} Gym Victory!",
             description=(
                 f"{ctx.author.mention} defeated **{leader_data['name']}**!\n"
                 f"{badge_text}\n"
+                f"⚔️ Pokémon used: **{len(used_entries)}** · Survivors: **{survivors}/{len(player_team)}**\n"
                 f"💰 **{reward:,} credits** awarded\n"
                 f"📛 Region progress: **{count}/{len(GYM_LEADERS[region])}** leaders defeated"
                 f"{extras}"
             ),
             color=0xFFD700,
         )
+        if battle_log:
+            final_embed.add_field(
+                name="Final Battle Log",
+                value="\n".join(f"• {self._gym_log_line(line)}" for line in battle_log[-6:])[:1024],
+                inline=False,
+            )
         final_embed.set_footer(text=self._embed_footer())
         await battle_message.edit(content=None, embed=final_embed, view=None)
 
@@ -4081,8 +5381,8 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         if region:
             rows = await db.fetch(
                 '''SELECT leader, badge, wins, first_won_at FROM pokecord_gym_badges
-                   WHERE "ServerID"=$1 AND "UserID"=$2 AND region=$3 ORDER BY first_won_at''',
-                ctx.guild.id, ctx.author.id, region,
+                   WHERE community_id=$1 AND player_id=$2 AND region=$3 ORDER BY first_won_at''',
+                int(db.current_community_id or ctx.guild.id), ctx.author.id, region,
             )
             meta = GYM_REGION_META[region]
             embed = discord.Embed(
@@ -4104,9 +5404,9 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         rows = await db.fetch(
             '''SELECT region, COUNT(*) AS total, SUM(wins) AS wins
                FROM pokecord_gym_badges
-               WHERE "ServerID"=$1 AND "UserID"=$2
+               WHERE community_id=$1 AND player_id=$2
                GROUP BY region''',
-            ctx.guild.id, ctx.author.id,
+            int(db.current_community_id or ctx.guild.id), ctx.author.id,
         )
         progress = {row["region"]: row for row in rows}
         embed = discord.Embed(title=f"🏅 {ctx.author.display_name}'s Gym Progress", color=0xFFD700)
@@ -4152,12 +5452,12 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         embed.set_footer(text=self._embed_footer())
         return embed
 
-    async def storeEmbed(self):
+    async def mart_embed(self, discount: float = 0.0):
         now = time.monotonic()
         if self._store_cache and now - self._store_cache[0] < 21600:
             item_list = [row.copy() for row in self._store_cache[1]]
         else:
-            # Start with a complete local catalog so the shop can NEVER become
+            # Start with a complete local catalog so the Poké Mart can NEVER become
             # empty because PokéAPI is unavailable or changes response shape.
             price_by_name = {name: cost for name, cost in _store_fallback_rows()}
             candidate_names = set(price_by_name)
@@ -4206,12 +5506,17 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
                 len(item_list), enriched, failures,
             )
 
-        embed = discord.Embed(type="rich", title="__Pokémon Store__", color=0xEEE8AA)
+        embed = discord.Embed(type="rich", title="🛒 __Community Poké Mart__", color=0xEEE8AA)
         price_map = {name: int(cost) for name, cost in item_list}
+
+        discount = max(0.0, min(0.50, float(discount)))
+
+        def display_price(name: str) -> int:
+            return max(1, int(round(price_map[name] * (1.0 - discount))))
 
         def section(title: str, names) -> str:
             rows = [
-                f"• **{name.replace('-', ' ').title()}** — {price_map[name]:,} credits"
+                f"• **{name.replace('-', ' ').title()}** — {display_price(name):,} credits"
                 for name in names if name in price_map
             ]
             return f"**{title}**\n" + ("\n".join(rows) if rows else "None")
@@ -4225,75 +5530,98 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             + section("🍓 Berries", SHOP_BERRY_ITEMS) + "\n\n"
             + section("✨ Evolution Items", evolution_names)
         )[:4000]
-        embed.set_footer(text=f"Use /pokemon buy to purchase an item · {self._embed_footer()}")
+        discount_note = f" · Poké Mart discount {discount * 100:.1f}%" if discount > 0 else ""
+        embed.set_footer(text=f"Use /world mart item:<item> quantity:<#> to purchase{discount_note} · {self._embed_footer()}")
         return embed
 
-    @app_commands.command(name="shop", description="View the Pokémon item shop")
-    async def blak_store(self, interaction: discord.Interaction):
-        ctx = await self._slash_context(interaction)
-        if self.spawn_channel_id and ctx.channel.id != self.spawn_channel_id:
-            await ctx.send(f"Please use <#{self.spawn_channel_id}> for this command")
-            return
-        embed = await self.storeEmbed()
-        await ctx.send(embed=embed)
+    async def mart_catalog(self) -> list[list]:
+        """Return the cached/enriched Poké Mart catalog without exposing a slash command."""
+        if self._store_cache is None or time.monotonic() - self._store_cache[0] >= 21600:
+            await self.mart_embed()
+        return [row.copy() for row in (self._store_cache[1] if self._store_cache else _store_fallback_rows())]
 
-    @app_commands.command(name="buy", description="Buy an item from the Pokémon shop")
-    @app_commands.describe(item="Medicine, berry, or evolution item to purchase")
-    async def buy(self, interaction: discord.Interaction, item: str):
-        ctx = await self._slash_context(interaction)
-        if self.spawn_channel_id and ctx.channel.id != self.spawn_channel_id:
-            await ctx.send(f"Please use <#{self.spawn_channel_id}> for this command")
-            return
+    async def mart_discount(self, community_id: int) -> tuple[int, float]:
+        mart_level = await db.get_facility_level(int(community_id), "poke-mart") if community_id else 1
+        discount = min(0.25, max(0, int(mart_level) - 1) * 0.025)
+        return int(mart_level), float(discount)
 
+    async def purchase_from_mart(
+        self,
+        guild: discord.Guild,
+        user: discord.Member | discord.User,
+        item: str,
+        *,
+        quantity: int = 1,
+    ) -> dict[str, object]:
+        """Purchase one catalog item through the community Poké Mart.
+
+        This is the single purchase backend used by PokéNav. Credits and
+        inventory are changed atomically so concurrent requests cannot overspend.
+        """
+        quantity = max(1, min(99, int(quantity)))
+        community_id, player_id = await db.resolve_discord_player(guild, user)
         item_name = _canonical_item_name(item)
-        catalog = {name: int(cost) for name, cost in (self._store_cache[1] if self._store_cache else _store_fallback_rows())}
-        if item_name not in catalog:
-            await ctx.send("That item is not available in the Pokémon shop.")
-            return
 
-        cost = catalog[item_name]
+        catalog_rows = await self.mart_catalog()
+        catalog = {str(name): int(cost) for name, cost in catalog_rows}
+        if item_name not in catalog:
+            return {"ok": False, "reason": "not_found", "item_name": item_name}
+
+        base_cost = int(catalog[item_name])
         api_id = None
         sprite = None
         try:
             api_item = await self.api.item(item_name)
-            api_id = api_item.get('id')
-            sprite = (api_item.get('sprites') or {}).get('default')
+            api_id = api_item.get("id")
+            sprite = (api_item.get("sprites") or {}).get("default")
             latest_cost = _item_purchase_price(api_item)
             if latest_cost > 0:
-                cost = latest_cost
+                base_cost = int(latest_cost)
         except Exception as exc:
             log.debug("PokéAPI item enrichment failed for %s: %s", item_name, exc)
 
-        # Ensure the guild-local economy row exists, then debit credits and add
-        # the item in the same transaction. Concurrent purchases cannot overspend.
-        await db.get_player_postgresData(ctx.author, ctx.guild, 'Credits')
-        async with db.tenant_connection() as conn:
+        mart_level, mart_discount = await self.mart_discount(community_id)
+        unit_cost = max(1, int(round(base_cost * (1.0 - mart_discount))))
+        total_cost = unit_cost * quantity
+
+        await db.get_player_wallet(community_id, player_id)
+        async with db.tenant_connection(community_id) as conn:
             async with conn.transaction():
-                balance = await conn.fetchval(
-                    '''
-                    UPDATE users
-                    SET "Credits" = "Credits" - $1
-                    WHERE "UserID" = $2 AND "ServerID" = $3
-                      AND COALESCE("Credits", 0) >= $1
-                    RETURNING "Credits"
-                    ''',
-                    int(cost), int(ctx.author.id), int(ctx.guild.id),
+                wallet = await db.spend_player_credits(
+                    community_id, player_id, total_cost, connection=conn
                 )
-                if balance is not None:
+                if wallet is not None:
                     await db.add_inventory_item(
-                        ctx.guild.id, ctx.author.id, item_name,
-                        quantity=1, item_api_id=api_id, purchase_cost=cost,
+                        guild.id, player_id, item_name,
+                        quantity=quantity, item_api_id=api_id, purchase_cost=unit_cost,
                         sprite_url=sprite, connection=conn,
                     )
 
-        if balance is None:
-            await ctx.send("You don't have enough Credits for this purchase!")
-            return
+        if wallet is None:
+            current = await db.get_player_wallet(community_id, player_id)
+            return {
+                "ok": False,
+                "reason": "insufficient_credits",
+                "item_name": item_name,
+                "quantity": quantity,
+                "unit_cost": unit_cost,
+                "total_cost": total_cost,
+                "balance": int(current["credits"] or 0),
+                "mart_level": mart_level,
+                "discount": mart_discount,
+            }
 
-        await ctx.send(
-            f"Successfully purchased **{item_name.replace('-', ' ').title()}** "
-            f"for **{cost:,} credits**. Balance: **{int(balance):,}**."
-        )
+        return {
+            "ok": True,
+            "item_name": item_name,
+            "quantity": quantity,
+            "unit_cost": unit_cost,
+            "total_cost": total_cost,
+            "balance": int(wallet["credits"]),
+            "mart_level": mart_level,
+            "discount": mart_discount,
+            "sprite_url": sprite,
+        }
 
     @app_commands.command(name="items", description="View the items in your bag")
     async def blak_items(self, interaction: discord.Interaction):
@@ -4627,6 +5955,8 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             return
 
         max_dex = max(1, int(self._pokecord_cfg().get("max_pokemon_id", 1025)))
+        world = await db.get_world_state(cid) if cid else None
+        timed_effects = await db.get_active_world_effects(cid) if cid else {}
 
         if message is not None:
             raw_identifier = str(message).strip()
@@ -4670,13 +6000,24 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
 
             target_rarity = pokemon_rarity(species)
         else:
-            target_rarity = roll_spawn_rarity(self._pokecord_cfg())
-            try:
-                pokemon, species = await self._choose_spawn_candidate(target_rarity, max_dex)
-            except PokeAPIError as exc:
-                log.error("Unable to choose a %s spawn: %s", target_rarity, exc)
-                self.time_to_spawn = None
-                return
+            outbreak = await db.get_active_outbreak(cid) if cid else None
+            outbreak_spawn = False
+            if outbreak is not None and random.random() < float(outbreak["encounter_chance"]):
+                try:
+                    pokemon, species = await self._load_spawn_candidate(int(outbreak["dex_id"]))
+                    target_rarity = pokemon_rarity(species)
+                    outbreak_spawn = True
+                except PokeAPIError as exc:
+                    log.warning("Unable to load outbreak species %s: %s", outbreak["dex_id"], exc)
+                    outbreak = None
+            if not outbreak_spawn:
+                target_rarity = self._roll_world_spawn_rarity(world, timed_effects) if world is not None else roll_spawn_rarity(self._pokecord_cfg())
+                try:
+                    pokemon, species = await self._choose_spawn_candidate(target_rarity, max_dex)
+                except PokeAPIError as exc:
+                    log.error("Unable to choose a %s spawn: %s", target_rarity, exc)
+                    self.time_to_spawn = None
+                    return
 
         actual_id = int(pokemon["id"])
         species_name = species.get("name", pokemon["name"])
@@ -4692,13 +6033,21 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
                 pokemon["form"] = raw_name[len(species_name) + 1:].upper()
 
         pokemon["rarity"] = pokemon_rarity(species)
+        if message is None and 'outbreak' in locals() and outbreak is not None and 'outbreak_spawn' in locals() and outbreak_spawn:
+            pokemon["outbreak_id"] = int(outbreak["outbreak_id"])
+            pokemon["outbreak_species"] = str(outbreak["species_name"])
+            pokemon["outbreak_shiny_multiplier"] = float(outbreak["shiny_multiplier"])
         if message is not None:
             # Owner/manual spawns obey the explicit shiny option.
             pokemon["shiny"] = bool(shiny)
         else:
             # Shininess belongs to the wild spawn itself, not to the trainer
             # who happens to catch it. This roll is independent of rarity.
-            pokemon["shiny"] = random.randint(1, shiny_roll_denominator(self._pokecord_cfg())) == 1
+            shiny_denominator = self._world_shiny_denominator(world, timed_effects) if world is not None else shiny_roll_denominator(self._pokecord_cfg())
+            if pokemon.get("outbreak_id"):
+                outbreak_multiplier = max(0.1, float(pokemon.get("outbreak_shiny_multiplier") or 1.0))
+                shiny_denominator = max(1, int(round(shiny_denominator / outbreak_multiplier)))
+            pokemon["shiny"] = random.randint(1, shiny_denominator) == 1
         self.pokestore = pokemon
 
         if manual:
@@ -4720,11 +6069,13 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             self._cancel_spawn_expiry()
             await self._edit_spawn_view(replaced=True)
 
+        outbreak_text = "\n\n🌿 **Mass Outbreak encounter!** This species is surging in the community world." if pokemon.get("outbreak_id") else ""
         embed = discord.Embed(
-            title="A wild Pokémon appeared!",
+            title=("🌿 A Mass Outbreak Pokémon appeared!" if pokemon.get("outbreak_id") else "A wild Pokémon appeared!"),
             description=(
                 "Think you know it? Press **Catch Pokémon** and enter your guess. "
                 "Your guess stays private until someone gets it right."
+                + outbreak_text
             ),
             color=0xEEE8AA,
         )
@@ -5361,12 +6712,6 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             if len(choices) >= 25:
                 break
         return choices
-
-    @buy.autocomplete("item")
-    async def autocomplete_shop_item(
-        self, interaction: discord.Interaction, current: str
-    ) -> list[app_commands.Choice[str]]:
-        return await self._shop_item_choices(interaction, current)
 
     @item_use.autocomplete("item")
     @item_give.autocomplete("item")

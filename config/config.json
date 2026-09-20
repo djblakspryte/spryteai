@@ -5,12 +5,12 @@
   ],
   "branding": {
     "name": "SpryteAI",
-    "creator": "DJ BlakSpryte"
+    "creator": "djblakSpryte"
   },
   "bot": {
     "token": "",
     "prefix": "!",
-    "status": "your commands!",
+    "status": "Running your commands!",
     "log_level": "INFO",
     "webhook_url": "",
     "intents": {
@@ -80,7 +80,7 @@
     "database": "spryteai_data",
     "host": "localhost",
     "user": "postgres",
-    "password": "",
+    "password": "password",
     "pool_size": 10,
     "legacy_database": "discord_data"
   },
@@ -147,7 +147,7 @@
       "general_voice": 1547985539003580546,
       "chill_lounge": 1547985544288534728,
       "afk": 1547985546004008980,
-      "pokemon_spawns": 1547985549024043148,
+      "pokemon_spawns": 1551303271489216642,
       "pokemon_lounge": 1547985552345665567,
       "battles_and_trades": 1547985553595695114,
       "gym_challenge": 1547985554589753514,

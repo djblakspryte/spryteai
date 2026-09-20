@@ -384,7 +384,7 @@ class TwitchCommands(commands.GroupCog, group_name="twitch", group_description="
             await self._send_chat(community_id, text, reply_to=message_id)
 
         if command == "commands":
-            await say("Commands: !catch !pokemon !list !dex !discord !socials !uptime !followage !lurk !link")
+            await say("Commands: !catch !pokemon !list !dex !mastery !world !facilities !contribute !heal !discord !socials !uptime !followage !lurk !link")
         elif command == "discord":
             await say(str(static.get("discord") or chat_cfg.get("discord_url") or "Discord link is not configured yet."))
         elif command == "socials":
@@ -405,6 +405,98 @@ class TwitchCommands(commands.GroupCog, group_name="twitch", group_description="
                 await say(f"{name}, your Twitch and Discord accounts are now linked. ✅")
             else:
                 await say(f"{name}, that link code is invalid, expired, or belongs to another community.")
+        elif command == "world":
+            world = await db.get_world_state(community_id)
+            events = await db.get_world_events(community_id, limit=1, active_only=True)
+            outbreak = await db.get_active_outbreak(community_id)
+            active = f" · Event: {events[0]['title']}" if events else ""
+            outbreak_text = (
+                f" · Outbreak: {str(outbreak['species_name']).replace('-', ' ').title()} "
+                f"({float(outbreak['encounter_chance']) * 100:.0f}%)"
+                if outbreak is not None else ""
+            )
+            await say(
+                f"🌎 {str(world['region']).replace('-', ' ').title()} / "
+                f"{str(world['location']).replace('-', ' ').title()} · "
+                f"{str(world['weather']).replace('-', ' ').title()} · "
+                f"Research Lv.{world['research_level']} ({world['research_xp']} XP){outbreak_text}{active}"
+            )
+        elif command == "facilities":
+            player_id = await db.resolve_twitch_player(community_id, chatter_id, login)
+            resources = await db.get_player_world_resources(community_id, player_id)
+            rows = {str(row['facility_key']): int(row['level']) for row in await db.get_facilities(community_id)}
+            await say(
+                f"🏗️ @{name} Materials: {int(resources['materials']):,} · "
+                f"Center L{rows.get('pokemon-center', 1)} · Mart L{rows.get('poke-mart', 1)} · "
+                f"Lab L{rows.get('research-lab', 1)} · Safari L{rows.get('safari-zone', 1)} · "
+                f"Tower L{rows.get('battle-tower', 1)} · Gym L{rows.get('community-gym', 1)}"
+            )
+        elif command == "contribute":
+            if len(args) < 2 or not args[-1].isdigit():
+                await say(f"@{name} use !contribute <center|mart|lab|daycare|safari|tower|gym> <amount>")
+                return
+            aliases = {
+                'center': 'pokemon-center', 'pokemon-center': 'pokemon-center',
+                'mart': 'poke-mart', 'poke-mart': 'poke-mart',
+                'lab': 'research-lab', 'research': 'research-lab',
+                'daycare': 'day-care', 'day-care': 'day-care',
+                'safari': 'safari-zone', 'safari-zone': 'safari-zone',
+                'tower': 'battle-tower', 'battle-tower': 'battle-tower',
+                'gym': 'community-gym', 'community-gym': 'community-gym',
+            }
+            facility = aliases.get(args[0].casefold())
+            if facility is None:
+                await say(f"@{name} unknown facility. Try center, mart, lab, daycare, safari, tower, or gym.")
+                return
+            player_id = await db.resolve_twitch_player(community_id, chatter_id, login)
+            try:
+                result = await db.contribute_to_facility(community_id, player_id, facility, int(args[-1]))
+            except ValueError as exc:
+                await say(f"@{name} {exc}")
+                return
+            await say(
+                f"🏗️ @{name} contributed {int(result['contributed']):,} materials to {facility.replace('-', ' ').title()} · "
+                f"Lv.{result['new_level']} · {result['remaining_materials']:,} materials left"
+            )
+        elif command == "heal":
+            player_id = await db.resolve_twitch_player(community_id, chatter_id, login)
+            result = await db.heal_at_pokemon_center(community_id, player_id)
+            if result['healed']:
+                await say(
+                    f"🏥 @{name} the Lv.{result['facility_level']} Pokémon Center restored "
+                    f"{result['pokemon_count']} Pokémon to full health!"
+                )
+            elif result.get('reason') == 'no-pokemon':
+                await say(f"🏥 @{name} you don't have any Pokémon in this community to heal yet.")
+            else:
+                seconds = int(result['cooldown_seconds'])
+                hours, remainder = divmod(seconds, 3600)
+                minutes = remainder // 60
+                await say(f"🏥 @{name} the Pokémon Center is on cooldown for {hours}h {minutes}m.")
+        elif command == "mastery":
+            if not await db.community_feature_enabled(community_id, "pokecord", True):
+                await say("Pokécord is disabled in this community.")
+                return
+            player_id = await db.resolve_twitch_player(community_id, chatter_id, login)
+            if args and args[0].isdigit():
+                row = await db.get_species_mastery(community_id, player_id, int(args[0]))
+                if row is None:
+                    await say(f"@{name} has no mastery progress for Dex #{args[0]} yet.")
+                else:
+                    await say(
+                        f"⭐ @{name} {str(row['species_name']).title()} mastery Lv.{row['mastery_level']}/10 · "
+                        f"{row['mastery_xp']} XP · {row['catches']} catches · {row['wins']} wins · "
+                        f"{row['gym_wins']} gym wins"
+                    )
+            else:
+                rows = await db.list_species_mastery(community_id, player_id, limit=3)
+                if not rows:
+                    await say(f"@{name} hasn't started species mastery yet.")
+                else:
+                    summary = ", ".join(
+                        f"{str(row['species_name']).title()} Lv.{row['mastery_level']}" for row in rows
+                    )
+                    await say(f"⭐ @{name}'s top mastery: {summary}")
         elif command in {"catch", "pokemon", "list", "dex"}:
             if not await db.community_feature_enabled(community_id, "pokecord", True):
                 await say("Pokécord is disabled in this community.")
