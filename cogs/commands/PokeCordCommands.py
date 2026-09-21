@@ -3560,8 +3560,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         """
         guild = ctx.guild
         _user = ctx.author
-        community_id, player_id = await db.resolve_discord_player(guild, _user)
-        owner_id = int(player_id)
+        owner_id = int(_user.id)
         guild_id = int(guild.id)
 
         # Existing guild members do not emit on_member_join when SpryteAI is
@@ -3583,7 +3582,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
               '"name", "traded", "form", "ivpercentage", "friendship") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, ' \
               '$20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43)'
 
-        async with db.tenant_connection(community_id) as connection:
+        async with db.tenant_connection() as connection:
             async with connection.transaction():
                 uid_row = await connection.fetchrow(
                     '''
@@ -3593,7 +3592,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
                     SET "next_uid" = pokecord_user_state."next_uid" + 1
                     RETURNING "next_uid" - 1 AS "uid"
                     ''',
-                    int(community_id), owner_id,
+                    int(db.current_community_id or await db.community_id_for_guild(guild)), owner_id,
                 )
                 pokeData['uid'] = int(uid_row['uid'])
 

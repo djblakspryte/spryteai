@@ -22,3 +22,5 @@
 - `ExperienceListeners.py`
 
 `BankCommands.py` and `TrainerCommands.py` were intentionally retired by the clean-v8/PokéNav redesign.
+
+- `cogs/commands/RaidCommands.py` — Phase 3 Discord/Twitch shared community raid backend.

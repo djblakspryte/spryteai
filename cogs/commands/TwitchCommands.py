@@ -384,7 +384,7 @@ class TwitchCommands(commands.GroupCog, group_name="twitch", group_description="
             await self._send_chat(community_id, text, reply_to=message_id)
 
         if command == "commands":
-            await say("Commands: !catch !pokemon !list !dex !mastery !world !facilities !contribute !heal !discord !socials !uptime !followage !lurk !link")
+            await say("Commands: !catch !pokemon !list !dex !mastery !raid !world !facilities !contribute !heal !discord !socials !uptime !followage !lurk !link")
         elif command == "discord":
             await say(str(static.get("discord") or chat_cfg.get("discord_url") or "Discord link is not configured yet."))
         elif command == "socials":
@@ -405,6 +405,13 @@ class TwitchCommands(commands.GroupCog, group_name="twitch", group_description="
                 await say(f"{name}, your Twitch and Discord accounts are now linked. ✅")
             else:
                 await say(f"{name}, that link code is invalid, expired, or belongs to another community.")
+        elif command == "raid":
+            raid_cog = self.bot.get_cog("RaidCommands")
+            if raid_cog is None:
+                await say("Raids are temporarily unavailable.")
+                return
+            player_id = await db.resolve_twitch_player(community_id, chatter_id, login)
+            await say(await raid_cog.twitch_command(community_id, player_id, name, args))
         elif command == "world":
             world = await db.get_world_state(community_id)
             events = await db.get_world_events(community_id, limit=1, active_only=True)

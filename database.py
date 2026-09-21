@@ -84,8 +84,8 @@ USER_COLUMNS = {
 # SpryteAI is pre-release: one authoritative schema replaces the historical
 # migration/compatibility chain. The database may be reset while the product is
 # still private, so runtime code targets the clean schema directly.
-CLEAN_SCHEMA_VERSION = "2026-09-20-clean-v8.1"
-CLEAN_SCHEMA_PATH = Path(__file__).resolve().parent / "db" / "schema_v8_clean.sql"
+CLEAN_SCHEMA_VERSION = "2026-09-20-clean-v9"
+CLEAN_SCHEMA_PATH = Path(__file__).resolve().parent / "db" / "schema_v9_clean.sql"
 
 # A version marker alone is not enough to prove the database is usable. These
 # relations are required by active SpryteAI systems and are validated on every
@@ -99,6 +99,10 @@ REQUIRED_SCHEMA_RELATIONS = (
     "pokecord_inventory",
     "community_world_state",
     "community_facilities",
+    "community_raids",
+    "community_raid_participants",
+    "community_raid_actions",
+    "community_raid_rewards",
 )
 
 
@@ -234,7 +238,7 @@ class Database:
         """Destructively install the authoritative pre-release schema.
 
         SpryteAI is still pre-release and has no production users.  A schema
-        without the clean-v8 marker, or a marker for another version, is
+        without the clean-v9 marker, or a marker for another version, is
         intentionally replaced instead of being migrated through the historic
         Pokecord compatibility chain.
         """
@@ -1836,6 +1840,159 @@ class Database:
             LIMIT $3
             ''',
             int(community_id), int(player_id), max(1, min(int(limit), 50)),
+        )
+
+
+
+    # ----- Phase 3: community raid persistence -----
+    async def get_active_raid(self, community_id: int) -> asyncpg.Record | None:
+        await self.execute(
+            """UPDATE community_raids SET status='expired',completed_at=NOW()
+               WHERE community_id=$1 AND status='active' AND ends_at <= NOW()""",
+            int(community_id),
+        )
+        return await self.fetchrow(
+            """SELECT * FROM community_raids
+               WHERE community_id=$1 AND status='active' AND ends_at > NOW()
+               ORDER BY raid_id DESC LIMIT 1""",
+            int(community_id),
+        )
+
+    async def create_raid(
+        self, community_id: int, *, boss_dex_id: int, boss_species_name: str,
+        boss_level: int, boss_max_hp: int, duration_minutes: int = 30,
+        created_by: int | None = None, metadata: dict[str, Any] | None = None,
+    ) -> asyncpg.Record:
+        existing = await self.get_active_raid(community_id)
+        if existing is not None:
+            raise ValueError('A raid is already active in this community.')
+        row = await self.fetchrow(
+            """INSERT INTO community_raids
+               (community_id,boss_dex_id,boss_species_name,boss_level,boss_max_hp,boss_current_hp,
+                ends_at,created_by,metadata)
+               VALUES ($1,$2,$3,$4,$5,$5,NOW()+($6::TEXT || ' minutes')::INTERVAL,$7,$8::JSONB)
+               RETURNING *""",
+            int(community_id), int(boss_dex_id), str(boss_species_name),
+            max(1,min(100,int(boss_level))), max(1,int(boss_max_hp)),
+            max(5,min(180,int(duration_minutes))), int(created_by) if created_by is not None else None,
+            json.dumps(metadata or {}),
+        )
+        if row is None:
+            raise RuntimeError('Unable to create raid')
+        return row
+
+    async def set_raid_log_message(self, raid_id: int, channel_id: int, message_id: int) -> None:
+        await self.execute(
+            "UPDATE community_raids SET log_channel_id=$2,log_message_id=$3 WHERE raid_id=$1",
+            int(raid_id), int(channel_id), int(message_id),
+        )
+
+    async def join_raid(
+        self, raid_id: int, community_id: int, player_id: int, *, pokemon_uid: int,
+        pokemon_dex_id: int, pokemon_species_name: str, platform: str,
+    ) -> asyncpg.Record:
+        row = await self.fetchrow(
+            """INSERT INTO community_raid_participants
+               (raid_id,community_id,player_id,pokemon_uid,pokemon_dex_id,pokemon_species_name,platform)
+               VALUES ($1,$2,$3,$4,$5,$6,$7)
+               ON CONFLICT (raid_id,player_id) DO UPDATE
+               SET pokemon_uid=EXCLUDED.pokemon_uid,pokemon_dex_id=EXCLUDED.pokemon_dex_id,
+                   pokemon_species_name=EXCLUDED.pokemon_species_name,platform=EXCLUDED.platform
+               RETURNING *""",
+            int(raid_id),int(community_id),int(player_id),int(pokemon_uid),int(pokemon_dex_id),
+            str(pokemon_species_name),str(platform),
+        )
+        if row is None:
+            raise RuntimeError('Unable to join raid')
+        return row
+
+    async def get_raid_participant(self, raid_id: int, player_id: int) -> asyncpg.Record | None:
+        return await self.fetchrow(
+            "SELECT * FROM community_raid_participants WHERE raid_id=$1 AND player_id=$2",
+            int(raid_id),int(player_id),
+        )
+
+    async def list_raid_participants(self, raid_id: int, *, limit: int = 50) -> list[asyncpg.Record]:
+        return await self.fetch(
+            """SELECT * FROM community_raid_participants WHERE raid_id=$1
+               ORDER BY damage_dealt DESC,joined_at ASC LIMIT $2""",
+            int(raid_id),max(1,min(100,int(limit))),
+        )
+
+    async def recent_raid_actions(self, raid_id: int, *, limit: int = 8) -> list[asyncpg.Record]:
+        rows = await self.fetch(
+            """SELECT * FROM community_raid_actions WHERE raid_id=$1
+               ORDER BY action_id DESC LIMIT $2""",
+            int(raid_id),max(1,min(20,int(limit))),
+        )
+        return list(reversed(rows))
+
+    async def apply_raid_attack(
+        self, raid_id: int, community_id: int, player_id: int, *, move_name: str,
+        requested_damage: int, pokemon_hp_after: int | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        async with self.tenant_connection(int(community_id)) as connection:
+            async with connection.transaction():
+                raid = await connection.fetchrow(
+                    "SELECT * FROM community_raids WHERE raid_id=$1 AND community_id=$2 AND status='active' AND ends_at > NOW() FOR UPDATE",
+                    int(raid_id),int(community_id),
+                )
+                if raid is None:
+                    raise ValueError('That raid is no longer active.')
+                participant = await connection.fetchrow(
+                    "SELECT * FROM community_raid_participants WHERE raid_id=$1 AND player_id=$2 FOR UPDATE",
+                    int(raid_id),int(player_id),
+                )
+                if participant is None:
+                    raise ValueError('Join the raid before attacking.')
+                previous_hp = int(raid['boss_current_hp'])
+                actual = min(previous_hp,max(0,int(requested_damage)))
+                new_hp = max(0, previous_hp-actual)
+                phase = 4 if new_hp <= int(raid['boss_max_hp'])*0.25 else 3 if new_hp <= int(raid['boss_max_hp'])*0.50 else 2 if new_hp <= int(raid['boss_max_hp'])*0.75 else 1
+                status = 'defeated' if new_hp <= 0 else 'active'
+                updated = await connection.fetchrow(
+                    """UPDATE community_raids SET boss_current_hp=$2,phase=$3,status=$4,
+                       completed_at=CASE WHEN $4='defeated' THEN NOW() ELSE completed_at END
+                       WHERE raid_id=$1 RETURNING *""",
+                    int(raid_id),new_hp,phase,status,
+                )
+                await connection.execute(
+                    """UPDATE community_raid_participants SET damage_dealt=damage_dealt+$3,
+                       attacks=attacks+1,last_action_at=NOW() WHERE raid_id=$1 AND player_id=$2""",
+                    int(raid_id),int(player_id),actual,
+                )
+                await connection.execute(
+                    """INSERT INTO community_raid_actions
+                       (raid_id,community_id,player_id,action_type,move_name,damage,boss_hp_after,pokemon_hp_after,metadata)
+                       VALUES ($1,$2,$3,'attack',$4,$5,$6,$7,$8::JSONB)""",
+                    int(raid_id),int(community_id),int(player_id),str(move_name),actual,new_hp,
+                    int(pokemon_hp_after) if pokemon_hp_after is not None else None,json.dumps(metadata or {}),
+                )
+                return {'raid': updated, 'damage': actual, 'defeated': new_hp <= 0}
+
+    async def mark_raid_rewarded(self, raid_id: int, player_id: int, community_id: int, *, credits: int, materials: int, mastery_xp: int = 25) -> bool:
+        async with self.tenant_connection(int(community_id)) as connection:
+            async with connection.transaction():
+                changed = await connection.fetchval(
+                    """UPDATE community_raid_participants SET rewarded=TRUE
+                       WHERE raid_id=$1 AND player_id=$2 AND rewarded=FALSE RETURNING rewarded""",
+                    int(raid_id),int(player_id),
+                )
+                if not changed:
+                    return False
+                await connection.execute(
+                    """INSERT INTO community_raid_rewards(raid_id,community_id,player_id,credits,materials,mastery_xp)
+                       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (raid_id,player_id) DO NOTHING""",
+                    int(raid_id),int(community_id),int(player_id),max(0,int(credits)),max(0,int(materials)),max(0,int(mastery_xp)),
+                )
+                return True
+
+    async def cancel_raid(self, raid_id: int, community_id: int) -> asyncpg.Record | None:
+        return await self.fetchrow(
+            """UPDATE community_raids SET status='cancelled',completed_at=NOW()
+               WHERE raid_id=$1 AND community_id=$2 AND status='active' RETURNING *""",
+            int(raid_id),int(community_id),
         )
 
     def invalidate_config_cache(self, guild_id: int | None = None) -> None:

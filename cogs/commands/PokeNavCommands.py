@@ -125,6 +125,7 @@ async def build_hub_embed(guild: discord.Guild, user: discord.abc.User, *, inclu
             "🌍 **World** — Events, outbreaks, facilities and research\n"
             "🛒 **Poké Mart** — Browse and purchase items\n"
             "⚔️ **Battle Center** — Challenge another trainer\n"
+            "🔥 **Raids** — Community co-op boss battles across Discord + Twitch\n"
             "🏆 **Pokémon League** — Gym Leaders, rosters and badges\n"
             "🎒 **Trainer** — Pokémon, bag, Pokédex, mastery and memories"
         ),
@@ -305,6 +306,21 @@ class PokeNavHubView(discord.ui.View):
             view=BattleCenterView(interaction.user.id),
             ephemeral=True,
         )
+
+    @discord.ui.button(label="Raids", emoji="🔥", style=discord.ButtonStyle.danger, custom_id="spryteai:pokenav:raids", row=1)
+    async def raids(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None:
+            return await interaction.response.send_message("PokéNav only works inside a server.", ephemeral=True)
+        raid_cog = interaction.client.get_cog("RaidCommands")
+        if raid_cog is None:
+            return await interaction.response.send_message("Raid backend is not loaded.", ephemeral=True)
+        community_id = await db.community_id_for_guild(interaction.guild)
+        raid = await db.get_active_raid(int(community_id))
+        if raid is None:
+            embed = discord.Embed(title="🔥 PokéNav · Raids", description="There is no active raid right now. When a raid begins, Discord and Twitch trainers fight the same boss.", color=discord.Color.red())
+        else:
+            embed = await raid_cog.build_raid_embed(raid)
+        await interaction.response.send_message(embed=embed, view=raid_cog and __import__(raid_cog.__module__, fromlist=["RaidPublicView"]).RaidPublicView(), ephemeral=True)
 
     @discord.ui.button(label="Pokémon League", emoji="🏆", style=discord.ButtonStyle.secondary, custom_id="spryteai:pokenav:league", row=1)
     async def league(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -500,6 +516,16 @@ class SessionHubView(OwnedView):
         embed = discord.Embed(title="⚔️ PokéNav · Battle Center", description="Choose **Challenge Trainer** to start a PvP challenge.", color=discord.Color.red())
         await interaction.response.edit_message(embed=embed, view=BattleCenterView(self.owner_id))
 
+    @discord.ui.button(label="Raids", emoji="🔥", style=discord.ButtonStyle.danger, row=1)
+    async def raids(self, interaction: discord.Interaction, button: discord.ui.Button):
+        raid_cog = interaction.client.get_cog("RaidCommands")
+        if raid_cog is None:
+            return await interaction.response.send_message("Raid backend is not loaded.", ephemeral=True)
+        community_id = await db.community_id_for_guild(interaction.guild)
+        raid = await db.get_active_raid(int(community_id))
+        embed = await raid_cog.build_raid_embed(raid) if raid is not None else discord.Embed(title="🔥 PokéNav · Raids", description="There is no active raid right now.", color=discord.Color.red())
+        await interaction.response.edit_message(embed=embed, view=__import__(raid_cog.__module__, fromlist=["RaidPublicView"]).RaidPublicView())
+
     @discord.ui.button(label="Pokémon League", emoji="🏆", style=discord.ButtonStyle.secondary, row=1)
     async def league(self, interaction: discord.Interaction, button: discord.ui.Button):
         poke = interaction.client.get_cog("PokeCord")
@@ -635,150 +661,6 @@ async def refresh_mart_view(interaction: discord.Interaction, old: MartNavView) 
     await interaction.response.edit_message(embed=new.embed(int(wallet["credits"] or 0)), view=new)
 
 
-class PokeInfoSelect(discord.ui.Select):
-    def __init__(self, nav: "PokeInfoView"):
-        self.nav = nav
-        start = nav.page * nav.PAGE_SIZE
-        page_rows = nav.rows[start:start + nav.PAGE_SIZE]
-        options: list[discord.SelectOption] = []
-        for row in page_rows:
-            current_hp = int(row["battle_hp"] if row["battle_hp"] is not None else row["hp"] or 0)
-            max_hp = int(row["hp"] or 0)
-            flags = []
-            if row.get("selected"):
-                flags.append("Selected")
-            if row.get("starred"):
-                flags.append("Favorite")
-            if row.get("shiny"):
-                flags.append("Shiny")
-            prefix = " · ".join(flags)
-            detail = f"Lv.{int(row['lvl'] or 1)} · {float(row['ivpercentage'] or 0):.1f}% IV · HP {current_hp}/{max_hp}"
-            if prefix:
-                detail = f"{prefix} · {detail}"
-            options.append(
-                discord.SelectOption(
-                    label=f"#{int(row['uid'])} {_pretty(row['name'])}"[:100],
-                    value=str(int(row["uid"])),
-                    description=detail[:100],
-                    emoji="✨" if row.get("shiny") else "🐾",
-                    default=False,
-                )
-            )
-        super().__init__(
-            placeholder="Choose a Pokémon to inspect…",
-            min_values=1,
-            max_values=1,
-            options=options,
-            row=0,
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        if interaction.guild is None:
-            return await interaction.response.send_message("PokéNav only works inside a server.", ephemeral=True)
-
-        uid = int(self.values[0])
-        community_id, player_id, _ = await _community_context(interaction.guild, interaction.user)
-        async with db.tenant_connection(community_id) as conn:
-            row = await conn.fetchrow(
-                'SELECT * FROM pokecord_poke_data_scoped WHERE "ownerid"=$1 AND "uid"=$2 LIMIT 1',
-                player_id,
-                uid,
-            )
-        if row is None:
-            return await interaction.response.send_message("That Pokémon is no longer in your collection.", ephemeral=True)
-
-        backend = interaction.client.get_cog("PokeCord")
-        if backend is None:
-            return await interaction.response.send_message("Pokémon info backend is unavailable.", ephemeral=True)
-
-        await interaction.response.defer()
-        try:
-            embed, file = await backend.embed_info(interaction.user, row["name"], row)
-        except Exception:
-            log.exception("Unable to build PokéNav Pokémon info for user %s UID %s", interaction.user.id, uid)
-            return await interaction.edit_original_response(
-                content="I couldn't build that Pokémon's info card.",
-                embed=None,
-                view=self.nav,
-                attachments=[],
-            )
-
-        embed.title = f"🔎 Poké Info · {_pretty(row['name'])}"
-        embed.set_footer(
-            text=f"UID {uid} · Page {self.nav.page + 1}/{self.nav.page_count} · {BRAND_NAME}"
-        )
-        await interaction.edit_original_response(
-            content=None,
-            embed=embed,
-            view=self.nav,
-            attachments=[file] if file is not None else [],
-        )
-
-
-class PokeInfoView(OwnedView):
-    PAGE_SIZE = 25
-
-    def __init__(self, owner_id: int, rows: list[dict[str, Any]], *, page: int = 0):
-        super().__init__(owner_id)
-        self.rows = rows
-        self.page_count = max(1, (len(rows) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
-        self.page = max(0, min(int(page), self.page_count - 1))
-        if rows:
-            self.add_item(PokeInfoSelect(self))
-        self.previous.disabled = self.page <= 0
-        self.next.disabled = self.page >= self.page_count - 1
-
-    def page_embed(self) -> discord.Embed:
-        start = self.page * self.PAGE_SIZE
-        page_rows = self.rows[start:start + self.PAGE_SIZE]
-        embed = discord.Embed(
-            title="🔎 PokéNav · Poké Info",
-            description="Choose a Pokémon below to open its full trainer card.",
-            color=discord.Color.blurple(),
-        )
-        if page_rows:
-            embed.add_field(
-                name=f"Collection · Page {self.page + 1}/{self.page_count}",
-                value="\n".join(
-                    f"{'🔴' if row.get('selected') else '⭐' if row.get('starred') else '•'} "
-                    f"`#{int(row['uid'])}` **{_pretty(row['name'])}{' ✨' if row.get('shiny') else ''}** "
-                    f"· Lv.{int(row['lvl'] or 1)} · {float(row['ivpercentage'] or 0):.1f}% IV"
-                    for row in page_rows
-                )[:1024],
-                inline=False,
-            )
-        else:
-            embed.description = "You don't have any Pokémon yet."
-        embed.set_footer(text=f"{len(self.rows):,} Pokémon in collection · {BRAND_NAME}")
-        return embed
-
-    @discord.ui.button(label="Previous", emoji="⬅️", style=discord.ButtonStyle.secondary, row=1)
-    async def previous(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = PokeInfoView(self.owner_id, self.rows, page=self.page - 1)
-        await interaction.response.edit_message(embed=view.page_embed(), view=view, attachments=[])
-
-    @discord.ui.button(label="Next", emoji="➡️", style=discord.ButtonStyle.secondary, row=1)
-    async def next(self, interaction: discord.Interaction, button: discord.ui.Button):
-        view = PokeInfoView(self.owner_id, self.rows, page=self.page + 1)
-        await interaction.response.edit_message(embed=view.page_embed(), view=view, attachments=[])
-
-    @discord.ui.button(label="Trainer", emoji="🎒", style=discord.ButtonStyle.primary, row=1)
-    async def trainer(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.edit_message(
-            embed=await build_trainer_embed(interaction.guild, interaction.user),
-            view=TrainerNavView(self.owner_id),
-            attachments=[],
-        )
-
-    @discord.ui.button(label="PokéNav", emoji="🏠", style=discord.ButtonStyle.secondary, row=1)
-    async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.edit_message(
-            embed=await build_hub_embed(interaction.guild, interaction.user, include_trainer=True),
-            view=SessionHubView(self.owner_id),
-            attachments=[],
-        )
-
-
 class TrainerNavView(OwnedView):
     @discord.ui.button(label="Pokémon", emoji="🐾", style=discord.ButtonStyle.primary)
     async def pokemon(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -796,21 +678,6 @@ class TrainerNavView(OwnedView):
             for row in rows
         ) or "No Pokémon yet."
         await interaction.response.edit_message(embed=embed, view=self)
-
-    @discord.ui.button(label="Poké Info", emoji="🔎", style=discord.ButtonStyle.primary)
-    async def poke_info(self, interaction: discord.Interaction, button: discord.ui.Button):
-        community_id, player_id, _ = await _community_context(interaction.guild, interaction.user)
-        async with db.tenant_connection(community_id) as conn:
-            rows = await conn.fetch(
-                '''SELECT "uid","name","lvl","ivpercentage","battle_hp","hp","shiny","selected","starred"
-                   FROM pokecord_poke_data_scoped
-                   WHERE "ownerid"=$1
-                   ORDER BY "selected" DESC,"starred" DESC,"uid" DESC''',
-                player_id,
-            )
-        collection = [dict(row) for row in rows]
-        view = PokeInfoView(self.owner_id, collection)
-        await interaction.response.edit_message(embed=view.page_embed(), view=view, attachments=[])
 
     @discord.ui.button(label="Bag", emoji="🎒", style=discord.ButtonStyle.primary)
     async def bag(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1116,6 +983,7 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
         pokenav_channel: discord.TextChannel,
         battle_channel: discord.TextChannel,
         gym_channel: discord.TextChannel,
+        raid_channel: discord.TextChannel,
         changed_by: int,
         panel_message_id: int | None = None,
     ) -> dict[str, Any]:
@@ -1125,6 +993,7 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
                 "channel_id": int(pokenav_channel.id),
                 "battle_log_channel_id": int(battle_channel.id),
                 "gym_log_channel_id": int(gym_channel.id),
+                "raid_log_channel_id": int(raid_channel.id),
                 **({"panel_message_id": int(panel_message_id)} if panel_message_id else {}),
             }
         }
@@ -1136,6 +1005,7 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
         pokenav_channel="Channel for the persistent PokéNav panel",
         battle_log_channel="Public PvP battle log channel",
         gym_log_channel="Public Gym battle log channel",
+        raid_log_channel="Public community raid log channel",
         create_missing="Create missing channels automatically",
     )
     async def setup(
@@ -1144,6 +1014,7 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
         pokenav_channel: discord.TextChannel | None = None,
         battle_log_channel: discord.TextChannel | None = None,
         gym_log_channel: discord.TextChannel | None = None,
+        raid_log_channel: discord.TextChannel | None = None,
         create_missing: bool = True,
     ):
         if interaction.guild is None:
@@ -1153,7 +1024,7 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
         await interaction.response.defer(thinking=True, ephemeral=True)
         guild = interaction.guild
         category = None
-        if create_missing and (pokenav_channel is None or battle_log_channel is None or gym_log_channel is None):
+        if create_missing and (pokenav_channel is None or battle_log_channel is None or gym_log_channel is None or raid_log_channel is None):
             category = discord.utils.get(guild.categories, name="🛰️・POKÉNAV")
             if category is None:
                 category = await guild.create_category("🛰️・POKÉNAV", reason="SpryteAI PokéNav setup")
@@ -1163,15 +1034,18 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
             battle_log_channel = discord.utils.get(guild.text_channels, name="pokemon-battles") or await guild.create_text_channel("pokemon-battles", category=category, reason="SpryteAI PokéNav setup")
         if gym_log_channel is None and create_missing:
             gym_log_channel = discord.utils.get(guild.text_channels, name="pokemon-gyms") or await guild.create_text_channel("pokemon-gyms", category=category, reason="SpryteAI PokéNav setup")
-        if pokenav_channel is None or battle_log_channel is None or gym_log_channel is None:
+        if raid_log_channel is None and create_missing:
+            raid_log_channel = discord.utils.get(guild.text_channels, name="pokemon-raids") or await guild.create_text_channel("pokemon-raids", category=category, reason="SpryteAI PokéNav setup")
+        if pokenav_channel is None or battle_log_channel is None or gym_log_channel is None or raid_log_channel is None:
             return await interaction.followup.send(
-                "Choose all three channels, or set `create_missing:true`.", ephemeral=True
+                "Choose all four channels, or set `create_missing:true`.", ephemeral=True
             )
         await self._save_config(
             guild,
             pokenav_channel=pokenav_channel,
             battle_channel=battle_log_channel,
             gym_channel=gym_log_channel,
+            raid_channel=raid_log_channel,
             changed_by=interaction.user.id,
         )
         embed = await build_hub_embed(guild, interaction.user)
@@ -1181,11 +1055,12 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
             pokenav_channel=pokenav_channel,
             battle_channel=battle_log_channel,
             gym_channel=gym_log_channel,
+            raid_channel=raid_log_channel,
             changed_by=interaction.user.id,
             panel_message_id=message.id,
         )
         await interaction.followup.send(
-            f"PokéNav configured.\n🛰️ {pokenav_channel.mention}\n⚔️ {battle_log_channel.mention}\n🏆 {gym_log_channel.mention}\nPanel: {message.jump_url}",
+            f"PokéNav configured.\n🛰️ {pokenav_channel.mention}\n⚔️ {battle_log_channel.mention}\n🏆 {gym_log_channel.mention}\n🔥 {raid_log_channel.mention}\nPanel: {message.jump_url}",
             ephemeral=True,
         )
 
@@ -1235,6 +1110,7 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
         embed.add_field(name="PokéNav", value=mention("channel_id"), inline=False)
         embed.add_field(name="Battle Logs", value=mention("battle_log_channel_id"), inline=False)
         embed.add_field(name="Gym Logs", value=mention("gym_log_channel_id"), inline=False)
+        embed.add_field(name="Raid Logs", value=mention("raid_log_channel_id"), inline=False)
         embed.set_footer(text=f"Community {community_id}")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 

@@ -137,9 +137,28 @@ POKEMON_OVERLAY_HTML = r'''<!doctype html>
     }, Math.max(1000, Number(data.display_ms || 4000)));
   }
 
+  function renderRaid(data) {
+    if (resultHandle) clearTimeout(resultHandle);
+    resultHandle = null;
+    overlay.classList.remove('result');
+    title.textContent = `RAID: ${data.boss_name || 'Boss'} · PHASE ${data.phase || 1}`;
+    const hp = Math.max(0, Number(data.boss_hp || 0));
+    const maxHp = Math.max(1, Number(data.boss_max_hp || 1));
+    const pct = Math.max(0, Math.min(100, Math.round((hp / maxHp) * 100)));
+    hint.textContent = `${hp.toLocaleString()} / ${maxHp.toLocaleString()} HP · ${pct}%${data.last_action ? ' · ' + data.last_action : ''}`;
+    expiresAt = Number(data.ends_at_ms || 0);
+    if (data.image_url) { pokemon.src = data.image_url; pokemon.style.display = ''; }
+    else pokemon.style.display = 'none';
+    setVisible(true);
+    stopCountdown();
+    updateTimer();
+    countdownHandle = setInterval(updateTimer, 250);
+  }
+
   function apply(data) {
     if (!data || typeof data !== 'object') return;
     if (data.type === 'spawn' && data.active) renderSpawn(data);
+    else if (data.type === 'raid' && data.active) renderRaid(data);
     else if (data.type === 'result') renderResult(data);
     else if (data.type === 'clear' || data.active === false) {
       stopCountdown();
@@ -401,6 +420,39 @@ class PokemonOverlayServer:
             name=f"pokemon-overlay-clear-{community_id}",
         )
         log.info("Pokémon overlay result for community %s: %s", community_id, payload["outcome"])
+
+    async def show_raid(
+        self,
+        community_id: int,
+        *,
+        boss_name: str,
+        boss_hp: int,
+        boss_max_hp: int,
+        phase: int,
+        image_url: str = "",
+        ends_at_ms: int = 0,
+        last_action: str | None = None,
+        active: bool = True,
+    ) -> None:
+        community_id = int(community_id)
+        state = self._states.setdefault(community_id, PokemonOverlayState())
+        if state.clear_task is not None and not state.clear_task.done():
+            state.clear_task.cancel()
+        state.clear_task = None
+        state.active = bool(active)
+        payload = {
+            "type": "raid",
+            "active": bool(active),
+            "boss_name": str(boss_name).replace("-", " ").title(),
+            "boss_hp": max(0, int(boss_hp)),
+            "boss_max_hp": max(1, int(boss_max_hp)),
+            "phase": max(1, min(4, int(phase))),
+            "image_url": str(image_url or ""),
+            "ends_at_ms": max(0, int(ends_at_ms)),
+            "last_action": str(last_action or ""),
+        }
+        state.last_payload = payload
+        await self._broadcast(community_id, payload)
 
     async def _clear_result_after(
         self, community_id: int, payload: dict[str, Any], delay: float
