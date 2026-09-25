@@ -8,4 +8,6 @@ nohup.out
 .DS_Store
 assets/temp_card.png
 db/pokecordData/Images
+config/config.json
+data/twitch_tokens.json
 
