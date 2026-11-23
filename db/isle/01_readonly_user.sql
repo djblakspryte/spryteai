@@ -1,0 +1,12 @@
+-- TEMPLATE ONLY. Replace identifiers before executing as a privileged DBA.
+-- Use your actual database name and an allowed IP or host; '%' broadens access.
+-- CREATE USER 'spryte_reader'@'YOUR_CLIENT_IP' IDENTIFIED BY 'LONG_RANDOM_PASSWORD';
+-- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_v2_servers` TO 'spryte_reader'@'YOUR_CLIENT_IP';
+-- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_v2_players` TO 'spryte_reader'@'YOUR_CLIENT_IP';
+-- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_v2_dinosaur_lives` TO 'spryte_reader'@'YOUR_CLIENT_IP';
+-- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_v2_dinosaur_current` TO 'spryte_reader'@'YOUR_CLIENT_IP';
+-- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_v2_positions` TO 'spryte_reader'@'YOUR_CLIENT_IP';
+-- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_v2_nutrition` TO 'spryte_reader'@'YOUR_CLIENT_IP';
+-- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_v2_events` TO 'spryte_reader'@'YOUR_CLIENT_IP';
+-- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_v2_server_metrics` TO 'spryte_reader'@'YOUR_CLIENT_IP';
+-- NOTE: quotes around table identifiers are backticks, username host uses single quotes.

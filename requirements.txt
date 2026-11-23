@@ -3,3 +3,6 @@ asyncpg==0.31.0
 Pillow==12.3.0
 aiohttp==3.14.3
 python-dotenv==1.2.3
+aiomysql>=0.3.2,<1.0
+fastapi>=0.115,<1.0
+uvicorn>=0.54,<1.0

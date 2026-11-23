@@ -12,6 +12,8 @@ from discord.ext import commands
 
 from config import BASE_DIR, BRAND_NAME, CREATOR_NAME, config, require_config
 from services import db
+from spryte_isle.settings import discord_guild_id
+from spryte_isle.web_service import IsleWebService
 
 BANNER = f"""
 ╔══════════════════════════════════════╗
@@ -86,10 +88,12 @@ class SpryteAI(commands.Bot):
             intents=build_intents(),
         )
         self._extensions_loaded = False
+        self._isle_web = IsleWebService()
 
     async def setup_hook(self) -> None:
         await db.connect()
         await self.load_extensions()
+        self._isle_web.start()
 
         if bool(config.get("bot", {}).get("sync_commands", True)):
             synced = await self.tree.sync()
@@ -109,6 +113,19 @@ class SpryteAI(commands.Bot):
                     len(child_names),
                     ", ".join(child_names) or "<not exposed by returned model>",
                 )
+
+            try:
+                guild_commands = await self.sync_isle_guild_commands()
+                if guild_commands is not None:
+                    log.info("Synced %s SpryteHaven guild application command(s)", len(guild_commands))
+            except (ValueError, discord.HTTPException):
+                log.exception("Could not sync SpryteHaven guild commands")
+
+    async def sync_isle_guild_commands(self) -> list[app_commands.AppCommand] | None:
+        guild_id = discord_guild_id()
+        if guild_id is None:
+            return None
+        return await self.tree.sync(guild=discord.Object(id=guild_id))
 
     async def load_extensions(self) -> None:
         if self._extensions_loaded:
@@ -130,8 +147,13 @@ class SpryteAI(commands.Bot):
         self._extensions_loaded = True
 
     async def close(self) -> None:
-        await db.close()
-        await super().close()
+        try:
+            await self._isle_web.close()
+        finally:
+            try:
+                await db.close()
+            finally:
+                await super().close()
 
 
 bot = SpryteAI()
