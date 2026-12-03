@@ -70,6 +70,18 @@ class VaultView(discord.ui.View):
         growth = snapshot.get("growth")
         if isinstance(growth, (int, float)):
             card.add_field(name="Growth", value=f"{growth:.0%}")
+        female = (snapshot.get("appearance") or {}).get("is_female")
+        if isinstance(female, bool):
+            card.add_field(name="Sex", value="Female" if female else "Male")
+            card.description = "Match both species and sex on the spawn screen before restoring."
+        physiology = snapshot.get("physiology") or {}
+        vitals = []
+        for key in ("health", "stamina", "hunger", "thirst", "blood", "oxygen"):
+            amount = physiology.get(key, snapshot.get(key))
+            if isinstance(amount, (int, float)):
+                vitals.append(f"{key.title()} {amount:.2f}")
+        if vitals:
+            card.add_field(name="Stored vitals", value=" · ".join(vitals), inline=False)
         active = [name for name in (snapshot.get("mutations") or {}).get("active", []) if name and name != "None"]
         if active:
             card.add_field(name="Active mutations", value=", ".join(active)[:1024], inline=False)
