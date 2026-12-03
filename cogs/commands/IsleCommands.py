@@ -16,6 +16,7 @@ from spryte_isle.db import IsleRepository
 from spryte_isle.linking import LinkRepository, callback_url
 from spryte_isle.parking_demo import queue, storage, vault
 from spryte_isle.vault_panel import VaultView
+from spryte_isle.vault_map import GatewayMap
 from spryte_isle.teleport_probe import run_probe
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,8 @@ class IsleCommands(commands.GroupCog, name="isle", group_name="isle", group_desc
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self._persistent_panel = IslePanel()
+        self._legacy_panel = LegacyIslePanel()
+        self.gateway_map = GatewayMap()
         self.linking_enabled = bool(os.getenv("ISLE_LINK_CALLBACK"))
         if self.linking_enabled:
             callback_url()
@@ -50,9 +53,11 @@ class IsleCommands(commands.GroupCog, name="isle", group_name="isle", group_desc
 
     async def cog_load(self) -> None:
         self.bot.add_view(self._persistent_panel)
+        self.bot.add_view(self._legacy_panel)
 
     async def cog_unload(self) -> None:
         self._persistent_panel.stop()
+        self._legacy_panel.stop()
         self._unloading = True
         async with self._pool_lock:
             if self._repo is not None:
@@ -121,14 +126,12 @@ class IsleCommands(commands.GroupCog, name="isle", group_name="isle", group_desc
 
     @app_commands.command(name="panel", description="Post a shared Isle control panel")
     async def panel(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_message(
-            embed=discord.Embed(
-                title="SpryteHaven | The Isle", color=0xB49762,
-                description="Browse your parked dinosaurs, check your live stats, or link Steam. "
-                "Park and restore while in-game. Restore onto a living dinosaur of the same species.",
-            ),
-            view=IslePanel(),
-        )
+        embed = discord.Embed(title="SpryteHaven | The Isle", color=0xB49762,
+                              description="Manage parked dinosaurs, check live stats, and connect Steam.")
+        embed.add_field(name="Dinosaur Vault", value="Browse, park, and restore your dinos.", inline=False)
+        embed.add_field(name="In-Game Tools", value="Check your active dino’s stats.", inline=False)
+        embed.add_field(name="Steam Account", value="Link or manage your Steam account.", inline=False)
+        await interaction.response.send_message(embed=embed, view=IslePanel())
 
     @app_commands.command(name="teleport-test", description="Teleport your dinosaur to the fixed test waypoint")
     async def teleport_test(self, interaction: discord.Interaction) -> None:
@@ -270,7 +273,7 @@ class SteamCodeModal(discord.ui.Modal, title="Confirm Steam link"):
         await self.cog._confirm(interaction, self.code.component.value)
 
 
-class IslePanel(discord.ui.View):
+class LegacyIslePanel(discord.ui.View):
     def __init__(self) -> None:
         super().__init__(timeout=None)
 
@@ -284,16 +287,7 @@ class IslePanel(discord.ui.View):
                        custom_id="spryteai:isle:vault", row=1)
     async def vault(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         cog = await self._active_cog(interaction)
-        if cog is None or not await cog._self_service(interaction):
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            rows = await vault(await cog._repository(), interaction.user.id)
-        except Exception:
-            await cog._fail(interaction)
-            return
-        view = VaultView(interaction.user.id, cog, rows)
-        await interaction.followup.send(embed=view.card(), view=view, ephemeral=True)
+        await show_vault(interaction, cog)
 
     @discord.ui.button(label="Link Steam", style=discord.ButtonStyle.primary, custom_id="spryteai:isle:link")
     async def link_steam(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -320,6 +314,66 @@ class IslePanel(discord.ui.View):
     async def unlink_steam(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if (cog := await self._active_cog(interaction)) is not None:
             await cog._unlink(interaction)
+
+
+async def show_vault(interaction, cog):
+    if cog is None or not await cog._self_service(interaction):
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        rows = await vault(await cog._repository(), interaction.user.id)
+    except Exception:
+        await cog._fail(interaction)
+        return
+    view = VaultView(interaction.user.id, cog, rows)
+    await interaction.followup.send(embed=view.card(), view=view, ephemeral=True)
+
+
+class IslePanel(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Dinosaur Vault", style=discord.ButtonStyle.primary, custom_id="spryteai:isle:hub:vault")
+    async def vault(self, interaction, button):
+        cog = interaction.client.get_cog("isle")
+        if cog is None:
+            await interaction.response.send_message("Isle tools are temporarily unavailable.", ephemeral=True)
+            return
+        await show_vault(interaction, cog)
+
+    @discord.ui.button(label="In-Game Tools", custom_id="spryteai:isle:hub:game")
+    async def game(self, interaction, button):
+        await interaction.response.send_message(
+            embed=discord.Embed(title="In-Game Tools", description="View your live dinosaur’s vitals and position.",
+                                color=0xB49762),
+            view=IsleTools(interaction.user.id, steam=False), ephemeral=True)
+
+    @discord.ui.button(label="Steam Account", custom_id="spryteai:isle:hub:steam")
+    async def steam(self, interaction, button):
+        await interaction.response.send_message(
+            embed=discord.Embed(title="Steam Account", description="Link Steam to access your live dinosaur and storage.",
+                                color=0xB49762),
+            view=IsleTools(interaction.user.id, steam=True), ephemeral=True)
+
+
+class IsleTools(LegacyIslePanel):
+    def __init__(self, owner, steam):
+        super().__init__()
+        self.timeout = 300
+        self.owner = owner
+        self.remove_item(self.vault)
+        self.remove_item(self.teleport_test)
+        if steam:
+            self.remove_item(self.my_dinosaur)
+        else:
+            for item in (self.link_steam, self.enter_code, self.unlink_steam):
+                self.remove_item(item)
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.owner:
+            return True
+        await interaction.response.send_message("Open the Isle panel to use your own controls.", ephemeral=True)
+        return False
 
 
 async def setup(bot: commands.Bot) -> None:

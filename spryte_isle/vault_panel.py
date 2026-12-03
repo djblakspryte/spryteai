@@ -4,6 +4,8 @@ from collections import defaultdict
 
 import discord
 
+from .vault_map import FILENAME
+
 
 class VaultView(discord.ui.View):
     def __init__(self, owner, cog, rows, species=None, page=0, selected=None, park=False):
@@ -16,6 +18,7 @@ class VaultView(discord.ui.View):
             self.remove_item(self.previous)
             self.remove_item(self.next_page)
             self.remove_item(self.park)
+            self.remove_item(self.status)
             if park:
                 self.remove_item(self.saved)
                 self.current.label = "Confirm Park"
@@ -39,7 +42,17 @@ class VaultView(discord.ui.View):
                 label = f"#{item['id']}"
                 if isinstance(growth, (int, float)):
                     label += f" · {growth:.0%} growth"
-            options.append(discord.SelectOption(label=label[:100], value=str(i)))
+            description = None
+            if species is not None:
+                saved = json.loads(item["snapshot"])
+                female = (saved.get("appearance") or {}).get("is_female")
+                mutations = (saved.get("mutations") or {}).get("active") or []
+                count = sum(bool(name and name != "None") for name in mutations)
+                details = [f"{count} active mutation(s)"]
+                if isinstance(female, bool):
+                    details.insert(0, "Female" if female else "Male")
+                description = " · ".join(details)
+            options.append(discord.SelectOption(label=label[:100], value=str(i), description=description))
         if options:
             select = discord.ui.Select(options=options, row=0, placeholder="Choose a species" if species is None else "Choose a parked dinosaur")
             select.callback = self.select
@@ -58,10 +71,10 @@ class VaultView(discord.ui.View):
         color = 0xB49762
         if self.parking:
             return discord.Embed(title="Park active dinosaur", color=color,
-                                 description="Confirm to save and slay the dinosaur you are currently playing.")
+                                 description="Parking requires full health and no active injuries. Confirming saves your active dinosaur and ends its current life.")
         if self.selected is None:
             count = len(self.rows) if self.species is None else len(self.items)
-            return discord.Embed(title=self.species or "Dinosaur Storage", color=color,
+            return discord.Embed(title=self.species or "Dinosaur Vault", color=color,
                                  description=f"{count} parked dinosaur(s).")
         row = self.selected
         snapshot = json.loads(row["snapshot"])
@@ -73,7 +86,7 @@ class VaultView(discord.ui.View):
         female = (snapshot.get("appearance") or {}).get("is_female")
         if isinstance(female, bool):
             card.add_field(name="Sex", value="Female" if female else "Male")
-            card.description = "Match both species and sex on the spawn screen before restoring."
+            card.description = "Spawn a living dinosaur of the same species. Restore applies the saved sex automatically."
         physiology = snapshot.get("physiology") or {}
         vitals = []
         for key in ("health", "stamina", "hunger", "thirst", "blood", "oxygen"):
@@ -92,7 +105,19 @@ class VaultView(discord.ui.View):
 
     async def show(self, interaction, species=None, page=0, selected=None, park=False):
         view = VaultView(self.owner, self.cog, self.rows, species, page, selected, park)
-        await interaction.response.edit_message(embed=view.card(), view=view)
+        card = view.card()
+        if selected is None or not selected["has_location"]:
+            await interaction.response.edit_message(embed=card, view=view, attachments=[])
+        else:
+            await interaction.response.defer()
+            position = json.loads(selected["snapshot"]).get("location")
+            preview = await self.cog.gateway_map.preview(position)
+            attachments = []
+            if preview is not None:
+                card.set_image(url=f"attachment://{FILENAME}")
+                card.set_footer(text="Gateway basemap by IsleMaps")
+                attachments.append(preview)
+            await interaction.edit_original_response(embed=card, view=view, attachments=attachments)
         self.stop()
 
     async def select(self, interaction):
@@ -127,6 +152,10 @@ class VaultView(discord.ui.View):
     @discord.ui.button(label="Park Active Dino", style=discord.ButtonStyle.danger, row=1)
     async def park(self, interaction, button):
         await self.show(interaction, self.species, self.page, park=True)
+
+    @discord.ui.button(label="Request Status", row=2)
+    async def status(self, interaction, button):
+        await self.cog.stored.callback(self.cog, interaction)
 
     @discord.ui.button(label="Restore Here", style=discord.ButtonStyle.success, row=1)
     async def current(self, interaction, button):
