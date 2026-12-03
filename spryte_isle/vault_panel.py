@@ -1,11 +1,25 @@
 """Private dinosaur inventory and confirmation views."""
 import json
+import math
 from collections import defaultdict
 
 import discord
 
 from .vault_map import FILENAME
 from .parking_demo import vault
+
+
+def stored_vital_percent(snapshot, key):
+    physiology = snapshot.get("physiology") or {}
+    amount = physiology.get(key, snapshot.get(key))
+    maximum = physiology.get("max_" + key, snapshot.get("max_" + key))
+    if maximum is None and key == "health":
+        maximum = (snapshot.get("injuries") or {}).get("max_health")
+    if not all(type(value) in (int, float) and math.isfinite(value) for value in (amount, maximum)):
+        return "—"
+    if maximum <= 0 or amount < 0:
+        return "—"
+    return f"{min(amount / maximum, 1):.0%}"
 
 
 class VaultView(discord.ui.View):
@@ -18,7 +32,6 @@ class VaultView(discord.ui.View):
         if selected is not None or park:
             self.remove_item(self.previous)
             self.remove_item(self.next_page)
-            self.remove_item(self.park)
             self.remove_item(self.status)
             if park:
                 self.remove_item(self.saved)
@@ -87,14 +100,11 @@ class VaultView(discord.ui.View):
         if isinstance(female, bool):
             card.add_field(name="Sex", value="Female" if female else "Male")
             card.description = "Spawn a living dinosaur of the same species. Restore applies the saved sex automatically."
-        physiology = snapshot.get("physiology") or {}
-        vitals = []
-        for key in ("health", "stamina", "hunger", "thirst", "blood", "oxygen"):
-            amount = physiology.get(key, snapshot.get(key))
-            if isinstance(amount, (int, float)):
-                vitals.append(f"{key.title()} {amount:.2f}")
-        if vitals:
-            card.add_field(name="Stored vitals", value=" · ".join(vitals), inline=False)
+        vitals = " · ".join(
+            f"{key.title()} {stored_vital_percent(snapshot, key)}"
+            for key in ("health", "stamina", "hunger", "thirst", "blood", "oxygen")
+        )
+        card.add_field(name="Stored vitals", value=vitals, inline=False)
         active = [name for name in (snapshot.get("mutations") or {}).get("active", []) if name and name != "None"]
         if active:
             card.add_field(name="Active mutations", value=", ".join(active)[:1024], inline=False)
@@ -158,10 +168,6 @@ class VaultView(discord.ui.View):
                 menu = VaultMenu(self.owner, self.cog)
                 await interaction.response.edit_message(embed=menu.card(), view=menu, attachments=[])
                 self.stop()
-
-    @discord.ui.button(label="Park Active Dino", style=discord.ButtonStyle.danger, row=1)
-    async def park(self, interaction, button):
-        await self.show(interaction, self.species, self.page, park=True)
 
     @discord.ui.button(label="Request Status", row=2)
     async def status(self, interaction, button):
