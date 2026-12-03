@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Literal
 import os
 import re
 from pathlib import Path
@@ -13,6 +14,8 @@ from discord.ext import commands
 
 from spryte_isle.db import IsleRepository
 from spryte_isle.linking import LinkRepository, callback_url
+from spryte_isle.parking_demo import queue, storage, vault
+from spryte_isle.vault_panel import VaultView
 from spryte_isle.teleport_probe import run_probe
 
 log = logging.getLogger(__name__)
@@ -70,10 +73,60 @@ class IsleCommands(commands.GroupCog, name="isle", group_name="isle", group_desc
         else:
             await interaction.response.send_message(msg, ephemeral=True)
 
+    @app_commands.command(name="store", description="Park your active dinosaur")
+    async def store(self, interaction: discord.Interaction, confirm: bool) -> None:
+        await self._parking_request(interaction, confirm)
+
+    @app_commands.command(name="restore", description="Apply a parked dinosaur to your active dinosaur of the same species")
+    async def restore(self, interaction: discord.Interaction, stored_id: str, confirm: bool, location: Literal["current", "stored"] = "current") -> None:
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", stored_id):
+            await interaction.response.send_message("Enter the ID from /isle stored.", ephemeral=True)
+            return
+        await self._parking_request(interaction, confirm, int(stored_id), location)
+
+    async def _parking_request(self, interaction, confirm, stored_id=None, location="current"):
+        if not await self._self_service(interaction):
+            return
+        if not confirm:
+            await interaction.response.send_message(
+                "Set confirm to True to proceed. Store slays your active dinosaur. "
+                "Restore replaces stats on your active dinosaur of the same species.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            message = await queue(await self._repository(), interaction.user.id, stored_id, location)
+        except Exception:
+            await self._fail(interaction)
+            return
+        await interaction.followup.send(message, ephemeral=True)
+
+    @app_commands.command(name="stored", description="List your parked dinosaurs and requests")
+    async def stored(self, interaction: discord.Interaction) -> None:
+        if not await self._self_service(interaction):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            rows = await storage(await self._repository(), interaction.user.id)
+        except Exception:
+            await self._fail(interaction)
+            return
+        entries = [
+            f"#{r['id']} {discord.utils.escape_markdown(r['species'][:80])} "
+            f"— {r['state']} (growth {r['growth'] or 'pending'})"
+            for r in rows
+        ]
+        await interaction.followup.send(
+            chr(10).join(entries) or "No parked dinosaurs or pending requests.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
     @app_commands.command(name="panel", description="Post a shared Isle control panel")
     async def panel(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(
-            "**Isle controls**\nUse the buttons to link Steam or view your dinosaur. Results are private.",
+            embed=discord.Embed(
+                title="SpryteHaven | The Isle", color=0xB49762,
+                description="Browse your parked dinosaurs, check your live stats, or link Steam. "
+                "Park and restore while in-game. Restore onto a living dinosaur of the same species.",
+            ),
             view=IslePanel(),
         )
 
@@ -226,6 +279,21 @@ class IslePanel(discord.ui.View):
         if cog is None:
             await interaction.response.send_message("Isle controls are temporarily unavailable.", ephemeral=True)
         return cog
+
+    @discord.ui.button(label="Dinosaur Storage", style=discord.ButtonStyle.primary,
+                       custom_id="spryteai:isle:vault", row=1)
+    async def vault(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        cog = await self._active_cog(interaction)
+        if cog is None or not await cog._self_service(interaction):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            rows = await vault(await cog._repository(), interaction.user.id)
+        except Exception:
+            await cog._fail(interaction)
+            return
+        view = VaultView(interaction.user.id, cog, rows)
+        await interaction.followup.send(embed=view.card(), view=view, ephemeral=True)
 
     @discord.ui.button(label="Link Steam", style=discord.ButtonStyle.primary, custom_id="spryteai:isle:link")
     async def link_steam(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
