@@ -14,8 +14,8 @@ from discord.ext import commands
 
 from spryte_isle.db import IsleRepository
 from spryte_isle.linking import LinkRepository, callback_url
-from spryte_isle.parking_demo import queue, storage, vault
-from spryte_isle.vault_panel import VaultView
+from spryte_isle.parking_demo import queue, storage
+from spryte_isle.vault_panel import VaultMenu
 from spryte_isle.vault_map import GatewayMap
 from spryte_isle.teleport_probe import run_probe
 
@@ -319,14 +319,8 @@ class LegacyIslePanel(discord.ui.View):
 async def show_vault(interaction, cog):
     if cog is None or not await cog._self_service(interaction):
         return
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        rows = await vault(await cog._repository(), interaction.user.id)
-    except Exception:
-        await cog._fail(interaction)
-        return
-    view = VaultView(interaction.user.id, cog, rows)
-    await interaction.followup.send(embed=view.card(), view=view, ephemeral=True)
+    view = VaultMenu(interaction.user.id, cog)
+    await interaction.response.send_message(embed=view.card(), view=view, ephemeral=True)
 
 
 class IslePanel(discord.ui.View):

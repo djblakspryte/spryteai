@@ -5,6 +5,7 @@ from collections import defaultdict
 import discord
 
 from .vault_map import FILENAME
+from .parking_demo import vault
 
 
 class VaultView(discord.ui.View):
@@ -59,7 +60,6 @@ class VaultView(discord.ui.View):
             self.add_item(select)
         self.previous.disabled = page == 0
         self.next_page.disabled = start + 25 >= len(self.items)
-        self.back.disabled = species is None
 
     async def interaction_check(self, interaction):
         if interaction.user.id == self.owner:
@@ -145,9 +145,19 @@ class VaultView(discord.ui.View):
     @discord.ui.button(label="Back", row=1)
     async def back(self, interaction, button):
         if self.selected is not None or self.parking:
-            await self.show(interaction, self.species, self.page)
+            if self.parking and not self.rows:
+                menu = VaultMenu(self.owner, self.cog)
+                await interaction.response.edit_message(embed=menu.card(), view=menu, attachments=[])
+                self.stop()
+            else:
+                await self.show(interaction, self.species, self.page)
         else:
-            await self.show(interaction)
+            if self.species is not None:
+                await self.show(interaction)
+            else:
+                menu = VaultMenu(self.owner, self.cog)
+                await interaction.response.edit_message(embed=menu.card(), view=menu, attachments=[])
+                self.stop()
 
     @discord.ui.button(label="Park Active Dino", style=discord.ButtonStyle.danger, row=1)
     async def park(self, interaction, button):
@@ -164,3 +174,41 @@ class VaultView(discord.ui.View):
     @discord.ui.button(label="Restore at Saved Location", style=discord.ButtonStyle.primary, row=2)
     async def saved(self, interaction, button):
         await self.submit(interaction, "stored")
+
+
+class VaultMenu(discord.ui.View):
+    def __init__(self, owner, cog):
+        super().__init__(timeout=300)
+        self.owner = owner
+        self.cog = cog
+
+    def card(self):
+        return discord.Embed(title="Dinosaur Vault", color=0xB49762)
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.owner:
+            return True
+        await interaction.response.send_message("Open Dinosaur Vault to use your own controls.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="Restore Dino", style=discord.ButtonStyle.primary)
+    async def restore(self, interaction, button):
+        await interaction.response.defer()
+        try:
+            rows = await vault(await self.cog._repository(), interaction.user.id)
+        except Exception:
+            await self.cog._fail(interaction)
+            return
+        view = VaultView(self.owner, self.cog, rows)
+        await interaction.edit_original_response(embed=view.card(), view=view, attachments=[])
+        self.stop()
+
+    @discord.ui.button(label="Park Active Dino", style=discord.ButtonStyle.danger)
+    async def park(self, interaction, button):
+        view = VaultView(self.owner, self.cog, [], park=True)
+        await interaction.response.edit_message(embed=view.card(), view=view, attachments=[])
+        self.stop()
+
+    @discord.ui.button(label="Buy Dino", style=discord.ButtonStyle.secondary, disabled=True)
+    async def buy(self, interaction, button):
+        pass
