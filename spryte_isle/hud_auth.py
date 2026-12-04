@@ -15,7 +15,7 @@ router = APIRouter()
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 LOGIN_SECONDS = 300
-SESSION_SECONDS = 8 * 3600
+SESSION_SECONDS = 7 * 24 * 3600
 
 
 def token_hash(value: str) -> str:
