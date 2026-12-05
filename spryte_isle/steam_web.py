@@ -12,6 +12,7 @@ from fastapi.responses import PlainTextResponse, RedirectResponse
 from .linking import LinkRepository, callback_url
 from .db import IsleRepository
 from .hud_auth import router as hud_router
+from .hud_heatmap import router as hud_heatmap_router
 
 STEAM_ENDPOINT = "https://steamcommunity.com/openid/login"
 OPENID = "http://specs.openid.net/auth/2.0"
@@ -71,6 +72,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(hud_router)
+app.include_router(hud_heatmap_router)
 
 
 def reply(message: str, status: int = 200) -> PlainTextResponse:
