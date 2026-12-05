@@ -34,6 +34,10 @@ class IsleWebService:
                 raise ValueError("ISLE_API_PORT must be between 1 and 65535")
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
+                # Rebind after a restart while closed connections are in TIME_WAIT.
+                # A second active listener still fails to bind.
+                if os.name == "posix":
+                    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 listener.bind(("127.0.0.1", port))
                 listener.setblocking(False)
             except BaseException:
