@@ -10,17 +10,17 @@ from .hud_auth import bearer_key, response
 
 router = APIRouter()
 log = logging.getLogger(__name__)
-CELL_COUNT = 7
+CELL_COUNT = 25
 BUCKET_SECONDS = 300
 DELAY_MINUTES = 10
 WINDOW_MINUTES = 30
 MIN_PLAYERS = 2
 
 # Match the SpryteHaven HUD projection with Swap live map X / Y enabled.
-QUERY = """
+QUERY = f"""
 WITH visits AS (
-    SELECT FLOOR((p.x + 560000) * 7 / 1234000) AS col,
-           FLOOR((p.y + 618000) * 7 / 1234000) AS grid_row,
+    SELECT FLOOR((p.x + 560000) * {CELL_COUNT} / 1234000) AS col,
+           FLOOR((p.y + 618000) * {CELL_COUNT} / 1234000) AS grid_row,
            l.steam_id, p.life_id, MAX(p.observed_at) AS last_visit
     FROM spryte_v2_positions AS p
     JOIN spryte_v2_dinosaur_lives AS l ON l.life_id = p.life_id
