@@ -16,17 +16,18 @@ DELAY_MINUTES = 10
 WINDOW_MINUTES = 30
 MIN_PLAYERS = 2
 
+# Match the SpryteHaven HUD projection with Swap live map X / Y enabled.
 QUERY = """
 WITH visits AS (
-    SELECT FLOOR((p.y + 560000) * 7 / 1234000) AS col,
-           FLOOR((p.x + 618000) * 7 / 1234000) AS grid_row,
+    SELECT FLOOR((p.x + 560000) * 7 / 1234000) AS col,
+           FLOOR((p.y + 618000) * 7 / 1234000) AS grid_row,
            l.steam_id, p.life_id, MAX(p.observed_at) AS last_visit
     FROM spryte_v2_positions AS p
     JOIN spryte_v2_dinosaur_lives AS l ON l.life_id = p.life_id
     WHERE l.server_id = %s
       AND p.observed_at >= %s AND p.observed_at < %s
-      AND p.x >= -618000 AND p.x < 616000
-      AND p.y >= -560000 AND p.y < 674000
+      AND p.x >= -560000 AND p.x < 674000
+      AND p.y >= -618000 AND p.y < 616000
     GROUP BY col, grid_row, l.steam_id, p.life_id
 ),
 weighted_visits AS (
