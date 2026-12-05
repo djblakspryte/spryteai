@@ -11,8 +11,8 @@ from .hud_auth import bearer_key, response
 router = APIRouter()
 log = logging.getLogger(__name__)
 CELL_COUNT = 25
-BUCKET_SECONDS = 300
-DELAY_MINUTES = 10
+BUCKET_SECONDS = 15
+DELAY_MINUTES = 0.5
 WINDOW_MINUTES = 30
 MIN_PLAYERS = 2
 
