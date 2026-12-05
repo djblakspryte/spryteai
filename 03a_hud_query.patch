@@ -1,0 +1,11 @@
+--- a/spryte_isle/db.py
++++ b/spryte_isle/db.py
+@@ -41,7 +41,7 @@
+                  c.hunger,c.max_hunger,c.thirst,c.max_thirst,
+                  c.blood,c.max_blood,c.oxygen,c.max_oxygen,c.weight,
+                  c.pos_x,c.pos_y,c.pos_z,c.speed,c.observed_at,c.is_online,
+-                 n.protein,n.lipid,n.carbohydrate,n.is_malnourished
++                 n.protein,n.lipid,n.carbohydrate,n.is_malnourished,c.hud_details
+           FROM spryte_v2_players p
+           LEFT JOIN spryte_v2_dinosaur_lives l
+             ON l.server_id=p.server_id AND l.steam_id=p.steam_id AND l.ended_at IS NULL

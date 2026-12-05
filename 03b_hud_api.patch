@@ -1,0 +1,57 @@
+--- a/spryte_isle/hud_auth.py
++++ b/spryte_isle/hud_auth.py
+@@ -1,5 +1,6 @@
+ """Steam browser sign-in and player-scoped telemetry for SpryteHUD."""
+ import hashlib
++import json
+ import re
+ import secrets
+ import time
+@@ -129,6 +130,39 @@
+     return response({"ok": True})
+ 
+ 
++def hud_details(value):
++    if isinstance(value, (str, bytes)):
++        try:
++            value = json.loads(value)
++        except (ValueError, UnicodeError):
++            return {}
++    if not isinstance(value, dict):
++        return {}
++
++    result = {}
++    prime = value.get("prime_elder")
++    if isinstance(prime, dict):
++        flags = prime.get("conditions")
++        eligible = prime.get("eligible")
++        result["prime_elder"] = {
++            "eligible": eligible if isinstance(eligible, bool) else None,
++            "conditions": [flag if isinstance(flag, bool) else None for flag in flags[:10]]
++                          if isinstance(flags, list) else [],
++        }
++    nest = value.get("nesting")
++    if isinstance(nest, dict) and isinstance(nest.get("active"), bool):
++        result["nesting"] = {key: nest.get(key) for key in ("active", "stage", "temperature")}
++    mutations = value.get("mutations")
++    if isinstance(mutations, dict):
++        result["mutations"] = {
++            group: [name[:128] for name in names[:4]
++                    if isinstance(name, str) and name.strip() and name.casefold() != "none"]
++            for group in ("active", "parent", "elder_a", "elder_b")
++            if isinstance(names := mutations.get(group), list)
++        }
++    return result
++
++
+ def player_payload(row, server_id):
+     payload = {"online": False, "server_id": server_id}
+     if not row or not row["is_connected"] or not row["is_online"] or not row["observed_at"]:
+@@ -151,6 +185,7 @@
+         position={axis: row.get(f"pos_{axis}") for axis in ("x", "y", "z")},
+         nutrition={key: row.get(key) for key in ("protein", "lipid", "carbohydrate")},
+     )
++    payload.update(hud_details(row.get("hud_details")))
+     return payload
+ 
+ 
