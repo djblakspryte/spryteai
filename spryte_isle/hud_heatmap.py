@@ -14,7 +14,7 @@ CELL_COUNT = 7
 BUCKET_SECONDS = 300
 DELAY_MINUTES = 10
 WINDOW_MINUTES = 30
-MIN_PLAYERS = 3
+MIN_PLAYERS = 2
 
 QUERY = """
 WITH visits AS (
@@ -58,7 +58,7 @@ def activity_level(players: int, weighted_total: float) -> int:
     score = weighted_total + max(0, players - MIN_PLAYERS) * 0.35
     if score >= 12:
         return 3
-    return 2 if score >= 6 else 1
+    return 2 if score >= 3 else 1
 
 
 @router.get("/hud/v1/heatmap")
