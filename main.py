@@ -3,17 +3,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 from logging.handlers import RotatingFileHandler
-from pathlib import Path
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from config import BASE_DIR, BRAND_NAME, CREATOR_NAME, config, require_config
+from features import enabled_features, load_feature_extensions
+from operations import Operations
 from services import db
 from spryte_isle.settings import discord_guild_id
-from spryte_isle.web_service import IsleWebService
 
 BANNER = f"""
 ╔══════════════════════════════════════╗
@@ -88,12 +89,16 @@ class SpryteAI(commands.Bot):
             intents=build_intents(),
         )
         self._extensions_loaded = False
-        self._isle_web = IsleWebService()
+        self.enabled_features = enabled_features(config.get("bot", {}).get("features", {}))
+        self.isle_web = None
+        self.operations = Operations(self)
+        self.restart_requested = False
 
     async def setup_hook(self) -> None:
         await db.connect()
         await self.load_extensions()
-        self._isle_web.start()
+        if "isle" in self.enabled_features:
+            await self.start_isle_web()
 
         if bool(config.get("bot", {}).get("sync_commands", True)):
             synced = await self.tree.sync()
@@ -131,29 +136,30 @@ class SpryteAI(commands.Bot):
         if self._extensions_loaded:
             return
 
-        cogs_dir = BASE_DIR / "cogs"
-        for path in sorted(cogs_dir.rglob("*.py")):
-            if path.name.startswith("_"):
-                continue
-            relative = path.relative_to(BASE_DIR).with_suffix("")
-            module = ".".join(relative.parts)
-            try:
-                await self.load_extension(module)
-            except commands.ExtensionAlreadyLoaded:
-                log.debug("Extension already loaded: %s", module)
-            except Exception:
-                log.exception("Failed to load extension: %s", module)
-
+        await load_feature_extensions(self, self.enabled_features)
         self._extensions_loaded = True
+
+    async def start_isle_web(self) -> None:
+        if self.isle_web is None:
+            from spryte_isle.web_service import IsleWebService
+
+            self.isle_web = IsleWebService()
+        elif self.isle_web.task and self.isle_web.task.done():
+            await self.stop_isle_web()
+        self.isle_web.start()
+
+    async def stop_isle_web(self) -> None:
+        if self.isle_web is not None:
+            await self.isle_web.close()
 
     async def close(self) -> None:
         try:
-            await self._isle_web.close()
+            await self.stop_isle_web()
         finally:
             try:
-                await db.close()
-            finally:
                 await super().close()
+            finally:
+                await db.close()
 
 
 bot = SpryteAI()
@@ -226,5 +232,7 @@ async def main() -> None:
 if __name__ == "__main__":
     try:
         asyncio.run(main())
+        if bot.restart_requested:
+            os.execv(sys.executable, [sys.executable, *sys.argv])
     except KeyboardInterrupt:
         pass

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from weakref import WeakSet
 from typing import Any
 
 import discord
@@ -320,7 +321,7 @@ class PokeNavHubView(discord.ui.View):
             embed = discord.Embed(title="🔥 PokéNav · Raids", description="There is no active raid right now. When a raid begins, Discord and Twitch trainers fight the same boss.", color=discord.Color.red())
         else:
             embed = await raid_cog.build_raid_embed(raid)
-        await interaction.response.send_message(embed=embed, view=raid_cog and __import__(raid_cog.__module__, fromlist=["RaidPublicView"]).RaidPublicView(), ephemeral=True)
+        await interaction.response.send_message(embed=embed, view=raid_cog and raid_cog.persistent_view(), ephemeral=True)
 
     @discord.ui.button(label="Pokémon League", emoji="🏆", style=discord.ButtonStyle.secondary, custom_id="spryteai:pokenav:league", row=1)
     async def league(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -524,7 +525,7 @@ class SessionHubView(OwnedView):
         community_id = await db.community_id_for_guild(interaction.guild)
         raid = await db.get_active_raid(int(community_id))
         embed = await raid_cog.build_raid_embed(raid) if raid is not None else discord.Embed(title="🔥 PokéNav · Raids", description="There is no active raid right now.", color=discord.Color.red())
-        await interaction.response.edit_message(embed=embed, view=__import__(raid_cog.__module__, fromlist=["RaidPublicView"]).RaidPublicView())
+        await interaction.response.edit_message(embed=embed, view=raid_cog.persistent_view())
 
     @discord.ui.button(label="Pokémon League", emoji="🏆", style=discord.ButtonStyle.secondary, row=1)
     async def league(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -958,13 +959,20 @@ class GymStarterView(OwnedView):
 class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description="SpryteAI unified Pokémon navigation"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self._view_registered = False
+        self._persistent_views: WeakSet[PokeNavHubView] = WeakSet()
 
-    async def cog_load(self):
-        if not self._view_registered:
-            self.bot.add_view(PokeNavHubView())
-            self._view_registered = True
-            log.info("Registered persistent PokéNav hub view")
+    def persistent_view(self) -> PokeNavHubView:
+        view = PokeNavHubView()
+        self._persistent_views.add(view)
+        return view
+
+    async def cog_load(self) -> None:
+        self.bot.add_view(self.persistent_view())
+        log.info("Registered persistent PokéNav hub view")
+
+    async def cog_unload(self) -> None:
+        for view in list(self._persistent_views):
+            view.stop()
 
     async def _admin(self, interaction: discord.Interaction) -> bool:
         if await self.bot.is_owner(interaction.user):
@@ -1049,7 +1057,7 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
             changed_by=interaction.user.id,
         )
         embed = await build_hub_embed(guild, interaction.user)
-        message = await pokenav_channel.send(embed=embed, view=PokeNavHubView())
+        message = await pokenav_channel.send(embed=embed, view=self.persistent_view())
         await self._save_config(
             guild,
             pokenav_channel=pokenav_channel,
@@ -1085,11 +1093,11 @@ class PokeNavCommands(commands.GroupCog, group_name="pokenav", group_description
         if message_id:
             try:
                 message = await channel.fetch_message(message_id)
-                await message.edit(embed=embed, view=PokeNavHubView())
+                await message.edit(embed=embed, view=self.persistent_view())
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 message = None
         if message is None:
-            message = await channel.send(embed=embed, view=PokeNavHubView())
+            message = await channel.send(embed=embed, view=self.persistent_view())
             await db.patch_community_override(
                 community_id,
                 {POKENAV_SECTION: {"panel_message_id": int(message.id)}},

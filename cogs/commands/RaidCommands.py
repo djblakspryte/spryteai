@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from weakref import WeakSet
 import math
 import random
 from datetime import datetime, timezone
@@ -70,16 +71,21 @@ class RaidCommands(commands.GroupCog, group_name="raid-admin", group_description
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.api = PokeAPIClient()
-        self._view_registered = False
+        self._persistent_views: WeakSet[RaidPublicView] = WeakSet()
         self._raid_locks: dict[int, asyncio.Lock] = {}
+
+    def persistent_view(self) -> RaidPublicView:
+        view = RaidPublicView()
+        self._persistent_views.add(view)
+        return view
 
     async def cog_load(self) -> None:
         await self.api.start()
-        if not self._view_registered:
-            self.bot.add_view(RaidPublicView())
-            self._view_registered = True
+        self.bot.add_view(self.persistent_view())
 
     async def cog_unload(self) -> None:
+        for view in list(self._persistent_views):
+            view.stop()
         await self.api.close()
 
     async def _is_admin(self, interaction: discord.Interaction) -> bool:
@@ -246,7 +252,7 @@ class RaidCommands(commands.GroupCog, group_name="raid-admin", group_description
             return
         try:
             message = await channel.fetch_message(message_id)
-            await message.edit(embed=await self.build_raid_embed(raid), view=RaidPublicView())
+            await message.edit(embed=await self.build_raid_embed(raid), view=self.persistent_view())
         except discord.HTTPException:
             log.exception("Unable to refresh raid message %s", message_id)
 
@@ -300,7 +306,7 @@ class RaidCommands(commands.GroupCog, group_name="raid-admin", group_description
         channel = await self._raid_channel(guild)
         if channel is None:
             raise ValueError("PokéNav raid logging is not configured. Run `/pokenav setup` first.")
-        message = await channel.send(embed=await self.build_raid_embed(raid), view=RaidPublicView())
+        message = await channel.send(embed=await self.build_raid_embed(raid), view=self.persistent_view())
         await db.set_raid_log_message(int(raid["raid_id"]), channel.id, message.id)
         raid = await db.get_active_raid(community_id)
         await db.add_world_event(
