@@ -25,6 +25,14 @@
     },
     "case_insensitive": true,
     "sync_commands": true,
+    "features": {
+      "experience": true,
+      "pokemon": true,
+      "raids": true,
+      "streaming": true,
+      "twitch": true,
+      "isle": true
+    },
     "sync_on_cog_reload": true
   },
   "emoji": {
