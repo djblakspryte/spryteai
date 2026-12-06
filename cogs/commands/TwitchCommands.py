@@ -40,6 +40,8 @@ class TwitchCommands(commands.GroupCog, group_name="twitch", group_description="
         self.manager = TwitchManager(base_dir=BASE_DIR, config=config, database=db, event_handler=self._handle_event)
         self.overlay = PokemonOverlayServer(database=db, config=config)
         self._startup_task: asyncio.Task[None] | None = None
+        self._integration_enabled = True
+        self._integration_lock = asyncio.Lock()
         self._last_live_event: dict[int, dict] = {}
         self._chat_send_lock = asyncio.Lock()
         self._chat_send_times: deque[float] = deque()
@@ -60,19 +62,36 @@ class TwitchCommands(commands.GroupCog, group_name="twitch", group_description="
         self._startup_task = asyncio.create_task(self.manager.start(), name="twitch-manager-start")
 
     async def cog_unload(self) -> None:
-        if self._startup_task and not self._startup_task.done():
-            self._startup_task.cancel()
-        await self.overlay.close()
-        await self.manager.close()
+        try:
+            await self.overlay.close()
+        finally:
+            await self.stop_integration()
+
+    async def stop_integration(self) -> None:
+        async with self._integration_lock:
+            self._integration_enabled = False
+            if self._startup_task is not None:
+                self._startup_task.cancel()
+                await asyncio.gather(self._startup_task, return_exceptions=True)
+                self._startup_task = None
+            await self.manager.close()
+
+    async def start_integration(self) -> None:
+        async with self._integration_lock:
+            self._integration_enabled = True
+            await self._ensure_started_locked()
 
     async def _ensure_started(self) -> None:
-        if self._startup_task:
-            try:
-                await self._startup_task
-            except asyncio.CancelledError:
-                pass
-            finally:
-                self._startup_task = None
+        async with self._integration_lock:
+            if not self._integration_enabled:
+                raise RuntimeError("Twitch integration was stopped from the operations panel.")
+            await self._ensure_started_locked()
+
+    async def _ensure_started_locked(self) -> None:
+        if self._startup_task is not None:
+            task = self._startup_task
+            self._startup_task = None
+            await task
         if self.manager.session is None:
             await self.manager.start()
 
