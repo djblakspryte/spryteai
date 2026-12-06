@@ -13,3 +13,7 @@ The current clean-v9 bootstrap has destructive reset behavior. Do not assume an 
 The project formerly used older Blakbot/SpryteAI identifiers. Historical notes included renaming the default database from discord_data to spryteai_data, refreshing persistent self-role panels after component IDs changed, and renaming the webhook environment variable to SPRYTEAI_WEBHOOK_URL.
 
 Verify current configuration and migration code before applying any of those old steps to an installation. The rebrand notes do not override the clean-v9 database warning or provide a safe production migration plan.
+
+## Archived chatbot
+
+The former cogs-old/chat NLP chatbot and its model artifacts are archived legacy material. They are not loaded by the current feature manifest.

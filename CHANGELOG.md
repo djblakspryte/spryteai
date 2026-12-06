@@ -6,7 +6,7 @@
 - Added deployment-level feature switches and dependency-aware feature ordering.
 - Added the owner-only Operations panel for extensions, services, command sync, and bot restart/stop controls.
 - Added feature-manifest and operations unit tests.
-- Consolidated current project documentation and marked superseded documents as pointers.
+- Consolidated current project documentation under docs/ and removed superseded root documents and obsolete HUD patch artifacts.
 
 ## 2026-09-20 — Clean-v8.1 wallet schema hotfix
 

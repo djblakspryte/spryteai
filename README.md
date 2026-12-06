@@ -26,4 +26,4 @@ The bot uses setup commands to create community-specific Discord channels and ro
 - [Historical migration notes](docs/LEGACY_MIGRATIONS.md)
 - [Changelog](CHANGELOG.md)
 
-The source of truth for which extensions load at startup is features.py. The docs in the root that retain older filenames are short pointers to the consolidated guides.
+The source of truth for which extensions load at startup is features.py. The current guides are consolidated under docs/.
