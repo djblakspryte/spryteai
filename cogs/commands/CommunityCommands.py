@@ -159,9 +159,96 @@ class CommunityRoleView(discord.ui.View):
         self.add_item(ClearSelfRolesButton(guild_id=guild_id, removable_ids=removable_ids))
 
 
+GAME_SECTIONS = {
+    "Isle": (
+        ("the-isle", "isle-server-info", "sprytehud", "isle-looking-for-group"),
+        ("isle-voice",),
+    ),
+    "Pokémon": (
+        ("pokemon-pokenav", "pokemon-spawns", "pokemon-lounge", "pokemon-raids",
+         "battles-and-trades", "gym-challenge", "badges-and-flex", "pokemon-help"),
+        ("pokemon-center", "battle-stadium"),
+    ),
+}
+
+
+class GameSectionPreview(discord.ui.View):
+    def __init__(self, cog, name, template, category_id, role_id, channels, isle_chat_id):
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.name = name
+        self.template = template
+        self.category_id = category_id
+        self.role_id = role_id
+        self.channels = channels
+        self.isle_chat_id = isle_chat_id
+
+    @discord.ui.button(label="Create missing channels", style=discord.ButtonStyle.success)
+    async def apply(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not await self.cog._owner_only(interaction) or self.is_finished():
+            return
+        self.stop()
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await self.cog._apply_game_section(interaction, self)
+
+
+class GameSectionForm(discord.ui.Modal, title="Set up a game section"):
+    name = discord.ui.TextInput(label="Category name", max_length=100)
+    role_name = discord.ui.TextInput(label="Access role for a new category (optional)", max_length=100, required=False)
+
+    def __init__(self, cog, template: str, default_name: str = "") -> None:
+        super().__init__()
+        self.cog = cog
+        self.template = template
+        self.name.default = default_name
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if await self.cog._owner_only(interaction):
+            await self.cog._preview_game_section(interaction, self.template, self.name.value, self.role_name.value)
+
+
+class FullSetupPreview(discord.ui.View):
+    def __init__(self, cog) -> None:
+        super().__init__(timeout=300)
+        self.cog = cog
+
+    @discord.ui.button(label="Apply full setup", style=discord.ButtonStyle.success)
+    async def apply(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if self.is_finished():
+            return
+        self.stop()
+        await self.cog.setup_server.callback(self.cog, interaction, apply=True)
+
+
+class CommunitySetupPanel(discord.ui.View):
+    def __init__(self, cog) -> None:
+        super().__init__(timeout=600)
+        self.cog = cog
+
+    @discord.ui.button(label="New game", style=discord.ButtonStyle.primary)
+    async def game(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if await self.cog._owner_only(interaction):
+            await interaction.response.send_modal(GameSectionForm(self.cog, "General"))
+
+    @discord.ui.button(label="The Isle", style=discord.ButtonStyle.primary)
+    async def isle(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if await self.cog._owner_only(interaction):
+            await interaction.response.send_modal(GameSectionForm(self.cog, "Isle", "The Isle"))
+
+    @discord.ui.button(label="Pokémon League", style=discord.ButtonStyle.primary)
+    async def pokemon(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if await self.cog._owner_only(interaction):
+            await interaction.response.send_modal(GameSectionForm(self.cog, "Pokémon", "Pokémon League"))
+
+    @discord.ui.button(label="Preview full setup", style=discord.ButtonStyle.secondary, row=1)
+    async def setup(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.cog.setup_server.callback(self.cog, interaction)
+
+
 class CommunityCommands(commands.GroupCog, group_name="community", group_description="Community setup and onboarding tools"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._game_section_locks: dict[int, asyncio.Lock] = {}
         self._persistent_view_guilds: set[int] = set()
         self._persistent_views: dict[int, CommunityRoleView] = {}
         self._view_bootstrap_task: asyncio.Task | None = None
@@ -586,6 +673,10 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
             existing = self._find_channel(guild, spec.name, spec.kind)
         moved = False
         if existing:
+            if existing.category_id != category.id and any(
+                existing.category_id == section.id for section in self._game_section_categories(guild)
+            ):
+                return existing, False, False
             kwargs: dict[str, object] = {
                 "name": spec.name,
                 "overwrites": overwrites,
@@ -673,15 +764,34 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
             if raw.get("name") and (role := self._find_role(guild, str(raw["name"]))):
                 protected.add(role.id)
 
+        for category in self._game_section_categories(guild):
+            for channel in (category, *category.channels):
+                protected.update(target.id for target in channel.overwrites if isinstance(target, discord.Role))
+
         booster = getattr(guild, "premium_subscriber_role", None)
         if booster is not None:
             protected.add(booster.id)
         return protected
 
+    def _game_section_categories(self, guild: discord.Guild) -> list[discord.CategoryChannel]:
+        sections = self._community_cfg().get("game_sections", {})
+        if not isinstance(sections, dict):
+            return []
+        return [
+            category for category in guild.categories
+            if sections.get(str(category.id)) is True
+        ]
+
+    def _protect_game_sections(self, guild: discord.Guild, category_ids: set[int], channel_ids: set[int]) -> None:
+        for category in self._game_section_categories(guild):
+            category_ids.add(category.id)
+            channel_ids.update(channel.id for channel in category.channels)
+
     def _destructive_preview(
         self, guild: discord.Guild, layout: list[CategorySpec]
     ) -> tuple[list[discord.abc.GuildChannel], list[discord.CategoryChannel], list[discord.Role]]:
         keep_categories, keep_channels = self._planned_keep_ids(guild, layout)
+        self._protect_game_sections(guild, keep_categories, keep_channels)
         obsolete_channels = [
             channel
             for channel in guild.channels
@@ -713,6 +823,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
         keep_role_ids: set[int],
         invocation_channel_id: int | None,
     ) -> tuple[int, int, int, list[str]]:
+        self._protect_game_sections(guild, keep_category_ids, keep_channel_ids)
         deleted_channels = deleted_categories = deleted_roles = 0
         failures: list[str] = []
         deferred_invocation: discord.abc.GuildChannel | None = None
@@ -771,8 +882,9 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
         patch = {
             "community": {"categories": categories, "channels": channels, "roles": roles},
             "streaming": {"live_channel_id": channels.get(live_key, 0)},
-            "pokecord": {"spawn_channel_id": channels.get(spawn_key, 0)},
         }
+        if spawn_id := channels.get(spawn_key):
+            patch["pokecord"] = {"spawn_channel_id": spawn_id}
         await db.patch_community_override(cid, patch, changed_by=changed_by)
         await self._activate_guild(guild)
 
@@ -968,6 +1080,163 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
             f"**{feature}** is now **{'enabled' if enabled else 'disabled'}** for this community.", ephemeral=True
         )
 
+    @app_commands.command(name="panel", description="Open the server setup panel.")
+    @app_commands.guild_only()
+    async def setup_panel(self, interaction: discord.Interaction) -> None:
+        if await self._owner_only(interaction):
+            await interaction.response.send_message(
+                "**Server setup**\nChoose a game template or preview the full server layout.",
+                view=CommunitySetupPanel(self), ephemeral=True,
+            )
+
+    @staticmethod
+    def _game_category(guild: discord.Guild, name: str) -> discord.CategoryChannel | None:
+        matches = [category for category in guild.categories if _slug(category.name) == _slug(name)]
+        if len(matches) > 1:
+            raise ValueError("More than one category matches that name. Give them distinct names in Discord first.")
+        return matches[0] if matches else None
+
+    @staticmethod
+    def _game_channel(category: discord.CategoryChannel, name: str, kind: str):
+        expected = discord.TextChannel if kind == "text" else discord.VoiceChannel
+        return next(
+            (channel for channel in category.channels
+             if isinstance(channel, expected) and _slug(channel.name) == _slug(name)),
+            None,
+        )
+
+    async def _preview_game_section(self, interaction, template: str, name: str, role_name: str) -> None:
+        guild = interaction.guild
+        name = name.strip()
+        role_name = role_name.strip()
+        if not name or not any(character.isalnum() for character in name):
+            await interaction.response.send_message("Enter a category name with letters or numbers.", ephemeral=True)
+            return
+        try:
+            category = self._game_category(guild, name)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        role = None
+        if role_name:
+            roles = [role for role in guild.roles if role.name.casefold() == role_name.casefold()]
+            if category or len(roles) != 1 or roles[0].is_default():
+                await interaction.response.send_message(
+                    "Use a unique existing role for a new category. Leave the role blank for an existing category.",
+                    ephemeral=True,
+                )
+                return
+            role = roles[0]
+        prefix = _slug(name).replace("_", "-")[:70].rstrip("-")
+        text, voice = GAME_SECTIONS.get(
+            template, ((f"{prefix}-chat", f"{prefix}-lfg", f"{prefix}-clips"), (f"{prefix}-voice",)),
+        )
+        channels = [(name, "text") for name in text] + [(name, "voice") for name in voice]
+        lines = [f"**{discord.utils.escape_markdown(category.name if category else name)}**"]
+        if category:
+            lines.append("New channels inherit the existing category permissions.")
+        elif role:
+            lines.append(f"New category restricted to {role.mention} and staff.")
+        else:
+            lines.append("New category visible to everyone.")
+        isle_chat = None
+        if template == "Isle" and not (category and self._game_channel(category, "the-isle", "text")):
+            matches = [channel for channel in guild.text_channels if _slug(channel.name) == "the_isle"]
+            if len(matches) > 1:
+                await interaction.response.send_message(
+                    "Multiple #the-isle channels exist. Move the one you want into the target category before retrying.",
+                    ephemeral=True,
+                )
+                return
+            isle_chat = matches[0] if matches else None
+        for channel_name, kind in channels:
+            existing = self._game_channel(category, channel_name, kind) if category else None
+            if channel_name == "the-isle" and isle_chat:
+                lines.append(f"• Move {isle_chat.mention} with its history and existing permissions")
+                continue
+            status = "Keep" if existing else "Create"
+            lines.append(f"• {status} `{channel_name}` ({kind})")
+        await interaction.response.send_message(
+            "\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            view=GameSectionPreview(self, name, template, getattr(category, "id", None),
+                                    getattr(role, "id", None), channels, getattr(isle_chat, "id", None)),
+        )
+
+    async def _apply_game_section(self, interaction, plan: GameSectionPreview) -> None:
+        guild = interaction.guild
+        lock = self._game_section_locks.setdefault(guild.id, asyncio.Lock())
+        async with lock:
+            try:
+                category = self._game_category(guild, plan.name)
+                if getattr(category, "id", None) != plan.category_id:
+                    raise ValueError("The category changed after preview. Open the panel again to review it.")
+                role = guild.get_role(plan.role_id) if plan.role_id else None
+                if plan.role_id and role is None:
+                    raise ValueError("The selected access role was removed. Open the panel again.")
+                isle_chat = guild.get_channel(plan.isle_chat_id) if plan.isle_chat_id else None
+                if plan.isle_chat_id and not isinstance(isle_chat, discord.TextChannel):
+                    raise ValueError("The Isle channel changed after preview. Open the panel again.")
+                cid, full = await self._activate_guild(guild)
+                reason = f"{BRAND_NAME} game section setup"
+                if category is None:
+                    category = await guild.create_category(
+                        plan.name, reason=reason,
+                        overwrites=self._permission_overwrites(guild, allowed_roles=[role] if role else [], public=role is None),
+                    )
+                await db.patch_community_override(
+                    cid, {"community": {"game_sections": {str(category.id): True}}},
+                    changed_by=interaction.user.id,
+                )
+                current = {}
+                created = 0
+                for name, kind in plan.channels:
+                    channel = self._game_channel(category, name, kind)
+                    if channel is None and name == "the-isle" and isle_chat is not None:
+                        channel = await isle_chat.edit(category=category, sync_permissions=False, reason=reason)
+                    if channel is None:
+                        create = guild.create_text_channel if kind == "text" else guild.create_voice_channel
+                        channel = await create(name, category=category, reason=reason)
+                        created += 1
+                    current[name] = channel
+
+                spawn_note = ""
+                if plan.template == "Pokémon":
+                    community = full.get("community") or {}
+                    spawn_key = str(community.get("pokemon_spawn_channel_key") or "pokemon_spawns")
+                    existing_ids = (
+                        (community.get("channels") or {}).get(spawn_key),
+                        (full.get("pokecord") or {}).get("spawn_channel_id"),
+                    )
+                    existing = next(
+                        (channel for channel_id in existing_ids
+                         if isinstance(channel := guild.get_channel(_id(channel_id)), discord.TextChannel)),
+                        None,
+                    )
+                    channel = existing or current["pokemon-spawns"]
+                    if existing is None:
+                        await db.patch_community_override(
+                            cid, {"community": {"pokemon_spawn_channel_key": spawn_key,
+                                                "channels": {spawn_key: channel.id}},
+                                  "pokecord": {"spawn_channel_id": channel.id}},
+                            changed_by=interaction.user.id,
+                        )
+                    spawn_note = f"\nPokémon spawns are configured for {channel.mention}."
+            except ValueError as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+                return
+            except Exception:
+                log.exception("Game section setup failed in guild %s", guild.id)
+                await interaction.followup.send(
+                    "Setup stopped. Check the bot log and permissions, then open the panel to preview what is still missing.",
+                    ephemeral=True,
+                )
+                return
+
+        await interaction.followup.send(
+            f"Game section ready. Created **{created}** of **{len(plan.channels)}** channels.{spawn_note}",
+            ephemeral=True,
+        )
+
     @app_commands.command(name="setup", description="Preview or apply the configured community server layout.")
     @app_commands.describe(
         apply="False previews the migration; True applies it.",
@@ -977,7 +1246,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
         self,
         interaction: discord.Interaction,
         apply: bool = False,
-        destructive: bool = True,
+        destructive: bool = False,
     ) -> None:
         if not await self._owner_only(interaction):
             return
@@ -1019,9 +1288,9 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
                 for key, raw in definitions.items()
                 if raw.get("self_assignable", False)
             ]
-            obsolete_channels, obsolete_categories, obsolete_roles = self._destructive_preview(guild, layout)
             deletion_preview = ""
             if destructive:
+                obsolete_channels, obsolete_categories, obsolete_roles = self._destructive_preview(guild, layout)
                 channel_sample = ", ".join(f"#{c.name}" for c in obsolete_channels[:12]) or "none"
                 category_sample = ", ".join(c.name for c in obsolete_categories[:8]) or "none"
                 role_sample = ", ".join(f"@{r.name}" for r in obsolete_roles[:12]) or "none"
@@ -1043,6 +1312,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
                 + ("Everything else eligible is pruned. " if destructive else "Unrelated channels/roles are preserved. ")
                 + "Run `/community setup apply:true destructive:" + ("true" if destructive else "false") + "` when you're ready.",
                 ephemeral=True,
+                view=None if destructive else FullSetupPreview(self),
             )
             return
 
@@ -1137,14 +1407,6 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
         community_cfg = self._community_cfg()
         spawn_key = str(community_cfg.get("pokemon_spawn_channel_key") or "")
         spawn_id = channel_ids.get(spawn_key, 0)
-        if spawn_id:
-            for cog in self.bot.cogs.values():
-                if hasattr(cog, "spawn_channel_id"):
-                    try:
-                        setattr(cog, "spawn_channel_id", spawn_id)
-                    except Exception:
-                        log.debug("Could not live-update Pokécord spawn channel", exc_info=True)
-
         if destructive:
             deleted_channels, deleted_categories, deleted_roles, prune_failures = await self._prune_server(
                 guild,
@@ -1232,6 +1494,19 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
             label = str(group_raw.get("label") or group.replace("_", " ").title())
             emoji = str(group_raw.get("emoji") or "")
             embed.add_field(name=f"{emoji} {label}".strip(), value=" • ".join(names), inline=False)
+        if "isle" in list(grouped)[:4] and self.bot.tree.get_command("isle") is not None:
+            embed.add_field(
+                name="SpryteHaven commands and features",
+                value=(
+                    '`/isle link` starts Steam verification. `/isle confirm` finishes it.\n'
+                    '`/isle me` shows your live dinosaur stats privately.\n'
+                    '`/isle unlink` disconnects your Steam account.\n'
+                    '`/isle panel` posts shared controls with private responses.\n'
+                    '**SpryteHUD** shows your live vitals, diet, compass, and Gateway map after Steam sign-in.\n'
+                    '**Owner only:** `/isle teleport-test` checks the fixed waypoint when enabled.'
+                ),
+                inline=False,
+            )
         embed.set_footer(text=str(community_cfg.get("onboarding_footer") or f"{BRAND_NAME} Community Onboarding"))
 
         await channel.send(embed=embed, view=CommunityRoleView(community_cfg, interaction.guild.id))
