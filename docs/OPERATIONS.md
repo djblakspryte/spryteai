@@ -33,12 +33,23 @@ Changes made in the panel last only until the bot restarts. Startup feature swit
 
 The panel can restart or stop the bot after a second confirmation. A stopped process must be started by its host or process supervisor. Database servers, tunnels, and game-server processes remain host-managed.
 
-## Suggested validation
+## Run SpryteAI headlessly with systemd
 
-From the project root, run:
+SpryteAI includes a systemd unit installer for Linux. It runs the bot with the project's `.venv/bin/python`, starts it automatically when the machine boots, and restarts it after an unexpected failure. A normal stop from the Operations panel stays stopped; start it from the host with `sudo systemctl start spryteai`. The installer does not reboot the machine.
 
-~~~bash
-python -m unittest tests.test_features tests.test_operations -v
-~~~
+1. Make sure the checkout, `.venv`, and `config/config.json` are present on the Linux host. The service account needs read access to configuration and write access to SpryteAI's log and token-storage locations.
+2. From the checkout root, run the installer with the Linux account that should own the bot process:
 
-Use a development bot for live checks. Verify owner-only access, feature-switch behavior after restart, dependency order, service status changes, and command sync before using the panel on a deployment bot.
+   ```bash
+   sudo ./scripts/install_systemd_service.sh spryteai
+   ```
+
+   Replace `spryteai` with the actual Linux username if different. The installer creates or updates `/etc/systemd/system/spryteai.service`, reloads systemd, enables the service at boot, and starts it now. It checks for the expected venv interpreter, `main.py`, and configuration first.
+3. Check the service and follow its logs:
+
+   ```bash
+   sudo systemctl status spryteai
+   sudo journalctl -u spryteai -f
+   ```
+
+Use `sudo systemctl start spryteai`, `stop spryteai`, or `restart spryteai` to manage it from the host. Use `sudo systemctl disable spryteai` to prevent startup at boot. Do not run the bot as root. A host reboot is unnecessary: systemd starts the bot on boot, and the bot itself cannot safely install a privileged service without administrator setup.
