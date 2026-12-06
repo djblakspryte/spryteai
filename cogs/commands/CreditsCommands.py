@@ -1,0 +1,275 @@
+from __future__ import annotations
+
+import logging
+import random
+from datetime import datetime, timedelta, timezone
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from services import db
+
+log = logging.getLogger(__name__)
+
+DAILY_MIN_CREDITS = 200
+DAILY_MAX_CREDITS = 500
+DAILY_COOLDOWN = timedelta(hours=24)
+DAILY_SOFT_CAP = 50_000
+
+
+class CreditsCommands(commands.GroupCog, group_name="credits", group_description="View and manage community credits"):
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    async def _community_player(self, interaction: discord.Interaction) -> tuple[int, int]:
+        if interaction.guild is None:
+            raise app_commands.NoPrivateMessage("Credits can only be used in a server.")
+        return await db.resolve_discord_player(interaction.guild, interaction.user)
+
+    async def _owner_only(self, interaction: discord.Interaction) -> bool:
+        if await self.bot.is_owner(interaction.user):
+            return True
+        await interaction.response.send_message(
+            "Only the bot owner can adjust player credits.", ephemeral=True
+        )
+        return False
+
+    @app_commands.command(name="balance", description="View your credit balance or another member's")
+    @app_commands.guild_only()
+    async def balance(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member | None = None,
+    ) -> None:
+        community_id, _ = await self._community_player(interaction)
+        target = user or interaction.user
+        _, player_id = await db.resolve_discord_player(interaction.guild, target)
+        wallet = await db.get_player_wallet(community_id, player_id)
+        embed = discord.Embed(
+            title=f"{target.display_name}'s credits",
+            description=f"**{int(wallet['credits']):,} credits**",
+            color=discord.Color.gold(),
+        )
+        embed.add_field(name="Lifetime earned", value=f"{int(wallet['lifetime_earned']):,}", inline=True)
+        embed.add_field(name="Lifetime spent", value=f"{int(wallet['lifetime_spent']):,}", inline=True)
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="transfer", description="Send credits to another member")
+    @app_commands.guild_only()
+    @app_commands.describe(amount="Credits to send")
+    async def transfer(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member,
+        amount: app_commands.Range[int, 1, 1_000_000_000],
+    ) -> None:
+        if user.bot:
+            await interaction.response.send_message("You can't transfer credits to a bot.", ephemeral=True)
+            return
+        if user.id == interaction.user.id:
+            await interaction.response.send_message("You can't transfer credits to yourself.", ephemeral=True)
+            return
+
+        community_id, source_player = await self._community_player(interaction)
+        _, target_player = await db.resolve_discord_player(interaction.guild, user)
+        transferred = await db.transfer_player_credits(
+            community_id, source_player, target_player, int(amount)
+        )
+        if transferred <= 0:
+            await interaction.response.send_message(
+                "The transfer could not be completed. Check your balance and try again.",
+                ephemeral=True,
+            )
+            return
+
+        note = ""
+        if transferred < int(amount):
+            note = f" You only had enough for {transferred:,} credits, so that amount was sent."
+        await interaction.response.send_message(
+            f"Sent **{transferred:,} credits** to {user.mention}.{note}"
+        )
+
+    @app_commands.command(name="leaderboard", description="Show the top credit balances in this community")
+    @app_commands.guild_only()
+    async def leaderboard(
+        self,
+        interaction: discord.Interaction,
+        limit: app_commands.Range[int, 1, 25] = 10,
+    ) -> None:
+        community_id, _ = await self._community_player(interaction)
+        rows = await db.fetch(
+            """
+            SELECT w.player_id, p.display_name, w.credits
+            FROM player_wallets AS w
+            JOIN community_players AS p
+              ON p.community_id = w.community_id
+             AND p.player_id = w.player_id
+            WHERE w.community_id = $1
+            ORDER BY w.credits DESC, LOWER(COALESCE(p.display_name, '')) ASC, w.player_id ASC
+            LIMIT $2
+            """,
+            community_id,
+            int(limit),
+        )
+        if not rows:
+            await interaction.response.send_message("No credit balances have been recorded yet.")
+            return
+
+        lines = [
+            f"**{index}.** {row['display_name'] or f'Player {row['player_id']}'} — "
+            f"{int(row['credits']):,} credits"
+            for index, row in enumerate(rows, start=1)
+        ]
+        embed = discord.Embed(
+            title="Community credits leaderboard",
+            description="\n".join(lines),
+            color=discord.Color.gold(),
+        )
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="daily", description="Claim a random credit reward once every 24 hours")
+    @app_commands.guild_only()
+    async def daily(self, interaction: discord.Interaction) -> None:
+        community_id, player_id = await self._community_player(interaction)
+        await db.get_player_wallet(community_id, player_id)
+
+        async with db.tenant_connection(community_id) as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    """
+                    INSERT INTO player_daily_claims (community_id, player_id)
+                    VALUES ($1, $2)
+                    ON CONFLICT (community_id, player_id) DO NOTHING
+                    """,
+                    community_id,
+                    player_id,
+                )
+                claim = await connection.fetchrow(
+                    """
+                    SELECT claimed_at
+                    FROM player_daily_claims
+                    WHERE community_id=$1 AND player_id=$2
+                    FOR UPDATE
+                    """,
+                    community_id,
+                    player_id,
+                )
+                now = datetime.now(timezone.utc)
+                claimed_at = claim["claimed_at"] if claim else None
+                ready_at = claimed_at + DAILY_COOLDOWN if claimed_at else None
+                if ready_at and ready_at > now:
+                    await interaction.response.send_message(
+                        f"You already claimed your daily credits. Try again {discord.utils.format_dt(ready_at, style='R')}.",
+                        ephemeral=True,
+                    )
+                    return
+
+                reward = random.randint(DAILY_MIN_CREDITS, DAILY_MAX_CREDITS)
+                wallet = await connection.fetchrow(
+                    """
+                    SELECT credits
+                    FROM player_wallets
+                    WHERE community_id=$1 AND player_id=$2
+                    FOR UPDATE
+                    """,
+                    community_id,
+                    player_id,
+                )
+                balance = int(wallet["credits"] or 0) if wallet else 0
+                if balance + reward >= DAILY_SOFT_CAP:
+                    await interaction.response.send_message(
+                        f"Daily claim unavailable: your balance must stay below {DAILY_SOFT_CAP:,} credits.",
+                        ephemeral=True,
+                    )
+                    return
+
+                updated = await connection.fetchrow(
+                    """
+                    UPDATE player_wallets
+                    SET credits=credits+$3,
+                        lifetime_earned=lifetime_earned+$3,
+                        updated_at=NOW()
+                    WHERE community_id=$1 AND player_id=$2
+                    RETURNING credits
+                    """,
+                    community_id,
+                    player_id,
+                    reward,
+                )
+                await connection.execute(
+                    """
+                    UPDATE player_daily_claims
+                    SET claimed_at=NOW()
+                    WHERE community_id=$1 AND player_id=$2
+                    """,
+                    community_id,
+                    player_id,
+                )
+
+        await interaction.response.send_message(
+            f"You claimed **{reward:,} credits**. Your balance is now **{int(updated['credits']):,}**."
+        )
+
+    @app_commands.command(name="add", description="Bot owner: grant credits to one member")
+    @app_commands.guild_only()
+    async def add(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member,
+        amount: app_commands.Range[int, 1, 1_000_000_000],
+    ) -> None:
+        if not await self._owner_only(interaction):
+            return
+        community_id, player_id = await db.resolve_discord_player(interaction.guild, user)
+        wallet = await db.change_player_credits(community_id, player_id, int(amount))
+        await interaction.response.send_message(
+            f"Added **{int(amount):,} credits** to {user.mention}. "
+            f"New balance: **{int(wallet['credits']):,}**.",
+            ephemeral=True,
+        )
+
+    @app_commands.command(name="set", description="Bot owner: set one member's credit balance")
+    @app_commands.guild_only()
+    async def set_balance(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member,
+        amount: app_commands.Range[int, 0, 1_000_000_000],
+    ) -> None:
+        if not await self._owner_only(interaction):
+            return
+        community_id, player_id = await db.resolve_discord_player(interaction.guild, user)
+        await db.get_player_wallet(community_id, player_id)
+        wallet = await db.fetchrow(
+            """
+            UPDATE player_wallets
+            SET credits=$3, updated_at=NOW()
+            WHERE community_id=$1 AND player_id=$2
+            RETURNING credits
+            """,
+            community_id,
+            player_id,
+            int(amount),
+        )
+        await interaction.response.send_message(
+            f"Set {user.mention}'s balance to **{int(wallet['credits']):,} credits**.",
+            ephemeral=True,
+        )
+
+
+async def setup(bot: commands.Bot) -> None:
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS player_daily_claims (
+            community_id BIGINT NOT NULL,
+            player_id BIGINT NOT NULL,
+            claimed_at TIMESTAMPTZ,
+            PRIMARY KEY (community_id, player_id),
+            FOREIGN KEY (community_id, player_id)
+                REFERENCES community_players (community_id, player_id) ON DELETE CASCADE
+        )
+        """
+    )
+    await bot.add_cog(CreditsCommands(bot))
+    log.info("Cog loaded: CreditsCommands")
