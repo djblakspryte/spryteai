@@ -116,11 +116,10 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
             await interaction.response.send_message("No credit balances have been recorded yet.")
             return
 
-        lines = [
-            f"**{index}.** {row['display_name'] or f'Player {row['player_id']}'} — "
-            f"{int(row['credits']):,} credits"
-            for index, row in enumerate(rows, start=1)
-        ]
+        lines = []
+        for index, row in enumerate(rows, start=1):
+            display_name = row["display_name"] or f"Player {int(row['player_id'])}"
+            lines.append(f"**{index}.** {display_name} — {int(row['credits']):,} credits")
         embed = discord.Embed(
             title="Community credits leaderboard",
             description="\n".join(lines),
@@ -132,7 +131,13 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
     @app_commands.guild_only()
     async def daily(self, interaction: discord.Interaction) -> None:
         community_id, player_id = await self._community_player(interaction)
+        await interaction.response.defer()
         await db.get_player_wallet(community_id, player_id)
+
+        status = "claimed"
+        ready_at = None
+        reward = random.randint(DAILY_MIN_CREDITS, DAILY_MAX_CREDITS)
+        updated_balance = 0
 
         async with db.tenant_connection(community_id) as connection:
             async with connection.transaction():
@@ -159,57 +164,58 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
                 claimed_at = claim["claimed_at"] if claim else None
                 ready_at = claimed_at + DAILY_COOLDOWN if claimed_at else None
                 if ready_at and ready_at > now:
-                    await interaction.response.send_message(
-                        f"You already claimed your daily credits. Try again {discord.utils.format_dt(ready_at, style='R')}.",
-                        ephemeral=True,
+                    status = "cooldown"
+                else:
+                    wallet = await connection.fetchrow(
+                        """
+                        SELECT credits
+                        FROM player_wallets
+                        WHERE community_id=$1 AND player_id=$2
+                        FOR UPDATE
+                        """,
+                        community_id,
+                        player_id,
                     )
-                    return
+                    balance = int(wallet["credits"] or 0) if wallet else 0
+                    if balance + reward >= DAILY_SOFT_CAP:
+                        status = "cap"
+                    else:
+                        updated = await connection.fetchrow(
+                            """
+                            UPDATE player_wallets
+                            SET credits=credits+$3,
+                                lifetime_earned=lifetime_earned+$3,
+                                updated_at=NOW()
+                            WHERE community_id=$1 AND player_id=$2
+                            RETURNING credits
+                            """,
+                            community_id,
+                            player_id,
+                            reward,
+                        )
+                        await connection.execute(
+                            """
+                            UPDATE player_daily_claims
+                            SET claimed_at=NOW()
+                            WHERE community_id=$1 AND player_id=$2
+                            """,
+                            community_id,
+                            player_id,
+                        )
+                        updated_balance = int(updated["credits"])
 
-                reward = random.randint(DAILY_MIN_CREDITS, DAILY_MAX_CREDITS)
-                wallet = await connection.fetchrow(
-                    """
-                    SELECT credits
-                    FROM player_wallets
-                    WHERE community_id=$1 AND player_id=$2
-                    FOR UPDATE
-                    """,
-                    community_id,
-                    player_id,
-                )
-                balance = int(wallet["credits"] or 0) if wallet else 0
-                if balance + reward >= DAILY_SOFT_CAP:
-                    await interaction.response.send_message(
-                        f"Daily claim unavailable: your balance must stay below {DAILY_SOFT_CAP:,} credits.",
-                        ephemeral=True,
-                    )
-                    return
-
-                updated = await connection.fetchrow(
-                    """
-                    UPDATE player_wallets
-                    SET credits=credits+$3,
-                        lifetime_earned=lifetime_earned+$3,
-                        updated_at=NOW()
-                    WHERE community_id=$1 AND player_id=$2
-                    RETURNING credits
-                    """,
-                    community_id,
-                    player_id,
-                    reward,
-                )
-                await connection.execute(
-                    """
-                    UPDATE player_daily_claims
-                    SET claimed_at=NOW()
-                    WHERE community_id=$1 AND player_id=$2
-                    """,
-                    community_id,
-                    player_id,
-                )
-
-        await interaction.response.send_message(
-            f"You claimed **{reward:,} credits**. Your balance is now **{int(updated['credits']):,}**."
-        )
+        if status == "cooldown" and ready_at is not None:
+            await interaction.followup.send(
+                f"You already claimed your daily credits. Try again {discord.utils.format_dt(ready_at, style='R')}."
+            )
+        elif status == "cap":
+            await interaction.followup.send(
+                f"Daily claim unavailable: your balance must stay below {DAILY_SOFT_CAP:,} credits."
+            )
+        else:
+            await interaction.followup.send(
+                f"You claimed **{reward:,} credits**. Your balance is now **{updated_balance:,}**."
+            )
 
     @app_commands.command(name="add", description="Bot owner: grant credits to one member")
     @app_commands.guild_only()
