@@ -1,4 +1,3 @@
-# Simple-Python-Chatbot
+# Archived chatbot example
 
-Creating a simple Python chatbot using natural language processing and deep learning.
-
+This directory contains an old standalone NLP chatbot example and model artifacts. It is archived legacy material, not an active SpryteAI cog and not part of the current feature manifest.

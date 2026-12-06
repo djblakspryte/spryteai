@@ -1,25 +1,29 @@
-# SpryteAI — Current Pre-Release Build
+# SpryteAI
 
-This is the complete SpryteAI bot with PokéNav, cross-platform Pokémon play, progressive Gym battles, World/Facility systems, Poké Mart, Twitch integration, OBS overlay support, and **Phase 3 Community Raids**.
+SpryteAI is a Discord bot with community-scoped Pokémon features, Twitch integration, an OBS overlay, The Isle player telemetry, and owner runtime controls.
 
-## Schema
+## Current status
 
-`2026-09-20-clean-v9`
+The database code currently targets schema 2026-09-20-clean-v9. SpryteAI is still marked pre-release in the database bootstrap. Read the database warning in [Architecture and data](docs/ARCHITECTURE.md) before pointing it at any database that contains data you need.
 
-SpryteAI is still pre-release. The bot automatically rebuilds an older/unmarked development schema to the authoritative `db/schema_v9_clean.sql` definition.
+## Run a development instance
 
-## PokéNav channels
+1. Use Python 3.13 and create/activate a virtual environment.
+2. Install dependencies with `pip install -r requirements.txt`.
+3. Create your local config from config/config.example.json and set your Discord token, database connection, guild IDs, and any integrations you intend to test.
+4. Keep credentials in local, ignored configuration and environment files. Never commit secrets.
+5. Use a dedicated development database. The current schema bootstrap can drop and recreate the public schema when its schema marker or required relations are wrong.
+6. Start the bot from the project root with `./startup.sh` on macOS/Linux, or `python main.py` from an activated environment.
 
-`/pokenav setup create_missing:true` configures/creates:
-- `#pokemon-pokenav`
-- `#pokemon-battles`
-- `#pokemon-gyms`
-- `#pokemon-raids`
+The bot uses setup commands to create community-specific Discord channels and roles. Review [Operations](docs/OPERATIONS.md), [Pokémon and raids](docs/POKEMON_RAIDS.md), and [Twitch setup](docs/TWITCH_SETUP.md) before enabling those features.
 
-## Phase 3
+## Documentation
 
-See `PHASE3_RAIDS.md`.
+- [Architecture and data model](docs/ARCHITECTURE.md)
+- [Feature switches and runtime operations](docs/OPERATIONS.md)
+- [Pokémon, PokéNav, and raids](docs/POKEMON_RAIDS.md)
+- [Twitch integration setup](docs/TWITCH_SETUP.md)
+- [Historical migration notes](docs/LEGACY_MIGRATIONS.md)
+- [Changelog](CHANGELOG.md)
 
-## Important
-
-The distribution intentionally excludes `config/config.json` and `.env`. Keep your existing credentials/config when replacing your project directory.
+The source of truth for which extensions load at startup is features.py. The docs in the root that retain older filenames are short pointers to the consolidated guides.
