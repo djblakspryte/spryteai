@@ -31,6 +31,7 @@ FEATURES = {
     "pokemon": Feature((
         "cogs.commands.PokeCordCommands",
         "cogs.commands.PokeNavCommands",
+        "cogs.commands.CreditsCommands",
         "cogs.commands.WorldCommands",
     )),
     "raids": Feature(("cogs.commands.RaidCommands",), requires=("pokemon",)),
