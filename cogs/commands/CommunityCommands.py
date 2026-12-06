@@ -532,13 +532,49 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
         await db.ensure_community_for_guild(guild.id, guild.name, guild.owner_id)
         await self._register_persistent_role_view(guild, force=True)
 
-    async def _owner_only(self, interaction: discord.Interaction) -> bool:
-        if await self.bot.is_owner(interaction.user):
+    async def _native_admin(self, interaction: discord.Interaction) -> bool:
+        return (
+            isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+        ) or await self.bot.is_owner(interaction.user)
+
+    def _delegated_admin_role(self, guild: discord.Guild) -> discord.Role | None:
+        role = guild.get_role(_id(self._community_cfg().get("delegated_admin_role_id")))
+        return role if role and not role.is_default() and not role.managed else None
+
+    async def _owner_only(self, interaction: discord.Interaction, *, native_only: bool = False) -> bool:
+        if await self._native_admin(interaction):
             return True
-        if isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator:
-            return True
-        await interaction.response.send_message("You need Administrator permission to manage this community.", ephemeral=True)
+        if not native_only and interaction.guild and isinstance(interaction.user, discord.Member):
+            await self._activate_guild(interaction.guild)
+            role = self._delegated_admin_role(interaction.guild)
+            if role is not None and role in interaction.user.roles:
+                return True
+        message = (
+            "This action requires Discord Administrator permission."
+            if native_only else "You need the designated Admin role to manage this community."
+        )
+        await interaction.response.send_message(message, ephemeral=True)
         return False
+
+    @app_commands.command(name="admin-role", description="Designate a role for delegated community administration.")
+    @app_commands.guild_only()
+    async def bind_admin_role(self, interaction: discord.Interaction, role: discord.Role) -> None:
+        if not await self._owner_only(interaction, native_only=True):
+            return
+        if role.is_default() or role.managed:
+            await interaction.response.send_message("Choose an ordinary role for your admins.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
+        cid, _ = await self._activate_guild(guild)
+        await db.patch_community_override(
+            cid, {"community": {"delegated_admin_role_id": role.id}}, changed_by=interaction.user.id,
+        )
+        await interaction.followup.send(
+            f"{role.mention} can now open the community panel. Reapply category setup to sync posting permissions.",
+            allowed_mentions=discord.AllowedMentions.none(), ephemeral=True,
+        )
 
     @staticmethod
     def _find_category(guild: discord.Guild, name: str) -> discord.CategoryChannel | None:
@@ -584,6 +620,8 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
                 role_id = _id(role_ids.get(str(key)))
                 if role_id and (role := guild.get_role(role_id)):
                     result[role.id] = role
+        if role := self._delegated_admin_role(guild):
+            result[role.id] = role
         return list(result.values())
 
     @staticmethod
@@ -693,6 +731,10 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
                     role_ids[key] = role.id
                 continue
 
+            if key == "admin" and (delegated := self._delegated_admin_role(guild)):
+                role_ids[key] = delegated.id
+                continue
+
             existing = guild.get_role(_id(role_ids.get(key))) if _id(role_ids.get(key)) else None
             if existing is None and raw.get("name"):
                 existing = self._find_role(guild, str(raw["name"]))
@@ -705,6 +747,8 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
                             break
 
             desired_permissions = self._role_permissions(raw)
+            if key == "admin":
+                desired_permissions = None if existing else discord.Permissions(manage_channels=True)
             if existing is not None:
                 role_ids[key] = existing.id
                 target_name = str(raw.get("name") or "")
@@ -833,6 +877,8 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
 
     def _protected_role_ids(self, guild: discord.Guild, extra_role_ids: Iterable[int] = ()) -> set[int]:
         protected = {guild.default_role.id, *[int(role_id) for role_id in extra_role_ids if role_id]}
+        if delegated := self._delegated_admin_role(guild):
+            protected.add(delegated.id)
         community_cfg = self._community_cfg()
 
         for role in guild.roles:
@@ -1058,7 +1104,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
 
     @app_commands.command(name="config-show", description="Show this community's database-backed configuration overrides.")
     async def config_show(self, interaction: discord.Interaction) -> None:
-        if not await self._owner_only(interaction):
+        if not await self._owner_only(interaction, native_only=True):
             return
         if interaction.guild is None:
             await interaction.response.send_message("Run this inside your server.", ephemeral=True)
@@ -1085,7 +1131,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
     @app_commands.command(name="config-set", description="Set one database-backed configuration value for this community.")
     @app_commands.describe(path="Example: pokecord.spawn_min_seconds", value="JSON value, or plain text")
     async def config_set(self, interaction: discord.Interaction, path: str, value: str) -> None:
-        if not await self._owner_only(interaction):
+        if not await self._owner_only(interaction, native_only=True):
             return
         if interaction.guild is None:
             await interaction.response.send_message("Run this inside your server.", ephemeral=True)
@@ -1117,7 +1163,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
     @app_commands.command(name="config-reset", description="Remove one community override and fall back to the SpryteAI default.")
     @app_commands.describe(path="Configuration path to remove, such as pokecord.spawn_min_seconds")
     async def config_reset(self, interaction: discord.Interaction, path: str) -> None:
-        if not await self._owner_only(interaction):
+        if not await self._owner_only(interaction, native_only=True):
             return
         if interaction.guild is None:
             await interaction.response.send_message("Run this inside your server.", ephemeral=True)
@@ -1148,7 +1194,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
         feature: Literal["pokecord", "twitch", "streaming"],
         enabled: bool,
     ) -> None:
-        if not await self._owner_only(interaction):
+        if not await self._owner_only(interaction, native_only=True):
             return
         if interaction.guild is None:
             await interaction.response.send_message("Run this inside your server.", ephemeral=True)
@@ -1229,20 +1275,19 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
             raise ValueError("Choose an unmanaged access role without Administrator permission.")
         return role
 
-    @staticmethod
-    def _panel_channel_overwrites(guild: discord.Guild, source):
-        overwrites = source.overwrites
+    def _panel_channel_overwrites(self, guild: discord.Guild, source, *, bot_only: bool = False):
+        overwrites = dict(source if isinstance(source, dict) else source.overwrites)
         bot = guild.me
+        admin = None if bot_only else self._delegated_admin_role(guild)
         targets = set(overwrites) | {guild.default_role}
-        if bot is not None:
-            targets.add(bot)
+        targets.update(target for target in (bot, admin) if target is not None)
         for target in targets:
             overwrite = overwrites.get(target, discord.PermissionOverwrite())
-            overwrite.send_messages = target == bot
+            overwrite.send_messages = target in (bot, admin)
             overwrite.create_public_threads = False
             overwrite.create_private_threads = False
             overwrite.send_messages_in_threads = False
-            if target == bot:
+            if target in (bot, admin):
                 overwrite.view_channel = True
             overwrites[target] = overwrite
         return overwrites
@@ -1323,12 +1368,20 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
                 category = self._game_category(guild, plan.name)
                 if getattr(category, "id", None) != plan.category_id:
                     raise ValueError("The category changed after preview. Open the panel again to review it.")
+                if category is not None and not await self._native_admin(interaction):
+                    permissions = category.permissions_for(interaction.user)
+                    if not permissions.view_channel or not permissions.manage_channels:
+                        raise ValueError("You need access and Manage Channels in this category to modify it.")
                 role = self._category_access_role(guild, plan.role_name) if plan.role_name else None
                 if getattr(role, "id", None) != plan.role_id:
                     raise ValueError("The selected access role changed. Open the panel again.")
                 isle_chat = guild.get_channel(plan.isle_chat_id) if plan.isle_chat_id else None
                 if plan.isle_chat_id and not isinstance(isle_chat, discord.TextChannel):
                     raise ValueError("The Isle channel changed after preview. Open the panel again.")
+                if isle_chat is not None and not await self._native_admin(interaction):
+                    permissions = isle_chat.permissions_for(interaction.user)
+                    if not permissions.view_channel or not permissions.manage_channels:
+                        raise ValueError("You need access and Manage Channels in The Isle channel to move it.")
                 cid, full = await self._activate_guild(guild)
                 reason = f"{BRAND_NAME} game section setup"
                 if plan.role_name and role is None:
@@ -1428,7 +1481,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
         apply: bool = False,
         destructive: bool = False,
     ) -> None:
-        if not await self._owner_only(interaction):
+        if not await self._owner_only(interaction, native_only=apply or destructive):
             return
         if interaction.guild is None:
             await interaction.response.send_message("Run this command inside the server you want to configure.", ephemeral=True)
@@ -1492,7 +1545,7 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
                 + ("Everything else eligible is pruned. " if destructive else "Unrelated channels/roles are preserved. ")
                 + "Run `/community setup apply:true destructive:" + ("true" if destructive else "false") + "` when you're ready.",
                 ephemeral=True,
-                view=None if destructive else FullSetupPreview(self),
+                view=FullSetupPreview(self) if not destructive and await self._native_admin(interaction) else None,
             )
             return
 
@@ -1563,6 +1616,20 @@ class CommunityCommands(commands.GroupCog, group_name="community", group_descrip
                     read_only=channel_spec.read_only,
                     public=channel_public,
                 )
+                if channel_spec.key in {"reports", "mod_log"}:
+                    allowed = self._resolve_role_keys(guild, ["admin", "moderator"], role_ids)
+                    readers = {guild.me, *allowed}
+                    for target in set(channel_overwrites) | {guild.default_role} | set(allowed):
+                        overwrite = channel_overwrites.setdefault(target, discord.PermissionOverwrite())
+                        overwrite.view_channel = target in readers
+                        overwrite.send_messages = target in readers
+                if channel_spec.kind == "text" and (
+                    channel_spec.read_only or _slug(channel_spec.name).endswith(("_announcements", "_panel"))
+                    or channel_spec.key in {"rules", "welcome", "live_now", "pokemon_spawns", "isle_server_info"}
+                ):
+                    channel_overwrites = self._panel_channel_overwrites(
+                        guild, channel_overwrites, bot_only=channel_spec.key in {"live_now", "pokemon_spawns"},
+                    )
                 channel, was_created, was_moved = await self._ensure_channel(
                     guild,
                     category,
