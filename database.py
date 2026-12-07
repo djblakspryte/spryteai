@@ -338,8 +338,34 @@ class Database:
                 )
 
             await self._bootstrap_communities(connection)
+            await self._ensure_isle_wallet_schema(connection)
 
         self.invalidate_config_cache()
+
+    async def _ensure_isle_wallet_schema(self, connection: asyncpg.Connection) -> None:
+        """Install the separate IsleCreds wallet without resetting existing data."""
+        async with connection.transaction():
+            await connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS isle_player_wallets (
+                    community_id BIGINT NOT NULL,
+                    player_id BIGINT NOT NULL,
+                    balance BIGINT NOT NULL DEFAULT 0 CHECK (balance >= 0),
+                    lifetime_earned BIGINT NOT NULL DEFAULT 0 CHECK (lifetime_earned >= 0),
+                    lifetime_spent BIGINT NOT NULL DEFAULT 0 CHECK (lifetime_spent >= 0),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (community_id, player_id),
+                    FOREIGN KEY (community_id, player_id)
+                        REFERENCES community_players(community_id, player_id) ON DELETE CASCADE
+                )
+                """
+            )
+            await connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_isle_wallets_balance
+                ON isle_player_wallets(community_id, balance DESC, player_id)
+                """
+            )
 
     async def _bootstrap_communities(self, connection: asyncpg.Connection) -> None:
         rows = await connection.fetch('SELECT "ServerID", "ServerName" FROM serverconfig ORDER BY "ServerID"')
