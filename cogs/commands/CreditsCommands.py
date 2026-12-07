@@ -12,13 +12,13 @@ from services import db
 
 log = logging.getLogger(__name__)
 
-DAILY_MIN_PokeCreds = 200
-DAILY_MAX_PokeCreds = 500
+DAILY_MIN_CREDITS = 200
+DAILY_MAX_CREDITS = 500
 DAILY_COOLDOWN = timedelta(hours=24)
 DAILY_SOFT_CAP = 50_000
 
 
-class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_description="View and manage PokéCord PokeCreds"):
+class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_description="View and manage Pokémon PokeCreds"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
@@ -48,7 +48,7 @@ class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_descrip
         wallet = await db.get_player_wallet(community_id, player_id)
         embed = discord.Embed(
             title=f"{target.display_name}'s PokeCreds",
-            description=f"**{int(wallet['PokeCreds']):,} PokeCreds**",
+            description=f"**{int(wallet['credits']):,} PokeCreds**",
             color=discord.Color.gold(),
         )
         embed.add_field(name="Lifetime earned", value=f"{int(wallet['lifetime_earned']):,}", inline=True)
@@ -65,13 +65,13 @@ class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_descrip
         community_id, _ = await self._community_player(interaction)
         rows = await db.fetch(
             """
-            SELECT w.player_id, p.display_name, w.PokeCreds
+            SELECT w.player_id, p.display_name, w.credits
             FROM player_wallets AS w
             JOIN community_players AS p
               ON p.community_id = w.community_id
              AND p.player_id = w.player_id
             WHERE w.community_id = $1
-            ORDER BY w.PokeCreds DESC, LOWER(COALESCE(p.display_name, '')) ASC, w.player_id ASC
+            ORDER BY w.credits DESC, LOWER(COALESCE(p.display_name, '')) ASC, w.player_id ASC
             LIMIT $2
             """,
             community_id,
@@ -84,7 +84,7 @@ class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_descrip
         lines = []
         for index, row in enumerate(rows, start=1):
             display_name = row["display_name"] or f"Player {int(row['player_id'])}"
-            lines.append(f"**{index}.** {display_name} — {int(row['PokeCreds']):,} PokeCreds")
+            lines.append(f"**{index}.** {display_name} — {int(row['credits']):,} PokeCreds")
         embed = discord.Embed(
             title="Community PokeCreds leaderboard",
             description="\n".join(lines),
@@ -101,7 +101,7 @@ class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_descrip
 
         status = "claimed"
         ready_at = None
-        reward = random.randint(DAILY_MIN_PokeCreds, DAILY_MAX_PokeCreds)
+        reward = random.randint(DAILY_MIN_CREDITS, DAILY_MAX_CREDITS)
         updated_balance = 0
 
         async with db.tenant_connection(community_id) as connection:
@@ -133,7 +133,7 @@ class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_descrip
                 else:
                     wallet = await connection.fetchrow(
                         """
-                        SELECT PokeCreds
+                        SELECT credits
                         FROM player_wallets
                         WHERE community_id=$1 AND player_id=$2
                         FOR UPDATE
@@ -141,18 +141,18 @@ class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_descrip
                         community_id,
                         player_id,
                     )
-                    balance = int(wallet["PokeCreds"] or 0) if wallet else 0
+                    balance = int(wallet["credits"] or 0) if wallet else 0
                     if balance + reward >= DAILY_SOFT_CAP:
                         status = "cap"
                     else:
                         updated = await connection.fetchrow(
                             """
                             UPDATE player_wallets
-                            SET PokeCreds=PokeCreds+$3,
+                            SET credits=credits+$3,
                                 lifetime_earned=lifetime_earned+$3,
                                 updated_at=NOW()
                             WHERE community_id=$1 AND player_id=$2
-                            RETURNING PokeCreds
+                            RETURNING credits
                             """,
                             community_id,
                             player_id,
@@ -167,7 +167,7 @@ class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_descrip
                             community_id,
                             player_id,
                         )
-                        updated_balance = int(updated["PokeCreds"])
+                        updated_balance = int(updated["credits"])
 
         if status == "cooldown" and ready_at is not None:
             await interaction.followup.send(
@@ -193,10 +193,10 @@ class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_descrip
         if not await self._owner_only(interaction):
             return
         community_id, player_id = await db.resolve_discord_player(interaction.guild, user)
-        wallet = await db.change_player_PokeCreds(community_id, player_id, int(amount))
+        wallet = await db.change_player_credits(community_id, player_id, int(amount))
         await interaction.response.send_message(
             f"Added **{int(amount):,} PokeCreds** to {user.mention}. "
-            f"New balance: **{int(wallet['PokeCreds']):,}**.",
+            f"New balance: **{int(wallet['credits']):,}**.",
             ephemeral=True,
         )
 
@@ -215,16 +215,16 @@ class PokeCredsCommands(commands.GroupCog, group_name="pokecreds", group_descrip
         wallet = await db.fetchrow(
             """
             UPDATE player_wallets
-            SET PokeCreds=$3, updated_at=NOW()
+            SET credits=$3, updated_at=NOW()
             WHERE community_id=$1 AND player_id=$2
-            RETURNING PokeCreds
+            RETURNING credits
             """,
             community_id,
             player_id,
             int(amount),
         )
         await interaction.response.send_message(
-            f"Set {user.mention}'s balance to **{int(wallet['PokeCreds']):,} PokeCreds**.",
+            f"Set {user.mention}'s balance to **{int(wallet['credits']):,} PokeCreds**.",
             ephemeral=True,
         )
 
@@ -242,5 +242,5 @@ async def setup(bot: commands.Bot) -> None:
         )
         """
     )
-    await bot.add_cog(PokeCredsCommands(bot))
-    log.info("Cog loaded: PokeCredsCommands")
+    await bot.add_cog(CreditsCommands(bot))
+    log.info("Cog loaded: CreditsCommands")
