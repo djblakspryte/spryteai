@@ -106,7 +106,7 @@ async def build_hub_embed(guild: discord.Guild, user: discord.abc.User, *, inclu
             inline=False,
         )
     trainer_bits = [
-        f"💳 **{credits:,} Credits**",
+        f"💳 **{credits:,} PokeCreds**",
         f"🧱 **{int(resources['materials'] or 0):,} World Materials**",
         f"🔬 Research Lv. **{research_level}**",
         f"🛒 Mart Lv. **{mart_level}**",
@@ -232,7 +232,7 @@ async def build_trainer_embed(guild: discord.Guild, user: discord.abc.User) -> d
     embed.add_field(
         name="Wallet",
         value=(
-            f"💳 **{int(wallet['credits'] or 0):,} Credits**\n"
+            f"💳 **{int(wallet['credits'] or 0):,} PokeCreds**\n"
             f"🧱 **{int(resources['materials'] or 0):,} World Materials**"
         ),
         inline=True,
@@ -555,7 +555,7 @@ class MartItemSelect(discord.ui.Select):
         options = []
         for name, cost in rows:
             price = max(1, int(round(int(cost) * (1.0 - nav.discount))))
-            options.append(discord.SelectOption(label=_pretty(name)[:100], value=str(name), description=f"{price:,} Credits"[:100]))
+            options.append(discord.SelectOption(label=_pretty(name)[:100], value=str(name), description=f"{price:,} PokeCreds"[:100]))
         super().__init__(placeholder="Choose an item to purchase…", options=options or [discord.SelectOption(label="No items", value="__none__")])
 
     async def callback(self, interaction: discord.Interaction):
@@ -589,14 +589,14 @@ class MartQuantityModal(discord.ui.Modal, title="Poké Mart Purchase"):
         if not result.get("ok"):
             if result.get("reason") == "insufficient_credits":
                 return await interaction.followup.send(
-                    f"You need **{int(result['total_cost']):,} Credits** for **{int(result['quantity'])}× {item}**, but have **{int(result['balance']):,}**.",
+                    f"You need **{int(result['total_cost']):,} PokeCreds** for **{int(result['quantity'])}× {item}**, but have **{int(result['balance']):,}**.",
                     ephemeral=True,
                 )
             return await interaction.followup.send(f"The Poké Mart could not sell **{item}** right now.", ephemeral=True)
         embed = discord.Embed(title="🛒 Purchase Complete", color=discord.Color.green())
         embed.description = f"Purchased **{int(result['quantity'])}× {item}**."
-        embed.add_field(name="Total", value=f"{int(result['total_cost']):,} Credits", inline=True)
-        embed.add_field(name="Balance", value=f"{int(result['balance']):,} Credits", inline=True)
+        embed.add_field(name="Total", value=f"{int(result['total_cost']):,} PokeCreds", inline=True)
+        embed.add_field(name="Balance", value=f"{int(result['balance']):,} PokeCreds", inline=True)
         if float(result.get("discount") or 0) > 0:
             embed.add_field(name="Community Discount", value=f"{float(result['discount']) * 100:.1f}%", inline=True)
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -618,7 +618,7 @@ class MartNavView(OwnedView):
     def embed(self, balance: int) -> discord.Embed:
         embed = discord.Embed(title=f"🛒 PokéNav · Poké Mart · Lv.{self.mart_level}", color=discord.Color.blue())
         embed.description = (
-            f"💳 **{balance:,} Credits** · 🏷️ **{self.discount * 100:.1f}% discount**\n"
+            f"💳 **{balance:,} PokeCreds** · 🏷️ **{self.discount * 100:.1f}% discount**\n"
             f"Catalog page **{self.page + 1}/{self.max_page + 1}** — select an item below to purchase."
         )
         return embed
