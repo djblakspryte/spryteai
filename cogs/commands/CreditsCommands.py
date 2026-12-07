@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import random
-import re
 from datetime import datetime, timedelta, timezone
 
 import discord
@@ -19,49 +18,6 @@ DAILY_COOLDOWN = timedelta(hours=24)
 DAILY_SOFT_CAP = 50_000
 
 
-class CreditsTransferModal(discord.ui.Modal, title="Send credits"):
-    recipient = discord.ui.TextInput(
-        label="Recipient mention or user ID",
-        placeholder="@member or Discord user ID",
-        max_length=30,
-    )
-    amount = discord.ui.TextInput(
-        label="Amount",
-        placeholder="Enter a whole number of credits",
-        max_length=12,
-    )
-
-    def __init__(self, cog: "CreditsCommands") -> None:
-        super().__init__(timeout=300)
-        self.cog = cog
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        if interaction.guild is None:
-            await interaction.response.send_message("Transfers can only be used in a server.", ephemeral=True)
-            return
-
-        match = re.fullmatch(r"(?:<@!?)?(\\d+)>?", str(self.recipient.value).strip())
-        if match is None:
-            await interaction.response.send_message(
-                "Enter a member mention or numeric Discord user ID.", ephemeral=True
-            )
-            return
-        member = interaction.guild.get_member(int(match.group(1)))
-        if member is None:
-            await interaction.response.send_message(
-                "I couldn't find that member in this server.", ephemeral=True
-            )
-            return
-        try:
-            amount = int(str(self.amount.value).strip())
-        except ValueError:
-            amount = 0
-        if not 1 <= amount <= 1_000_000_000:
-            await interaction.response.send_message(
-                "Enter an amount from 1 to 1,000,000,000 credits.", ephemeral=True
-            )
-            return
-        await self.cog._transfer_credits(interaction, member, amount, ephemeral=True)
 
 
 class CreditsPanel(discord.ui.View):
@@ -113,33 +69,23 @@ class CreditsPanel(discord.ui.View):
         if cog is not None:
             await cog._send_leaderboard(interaction, limit=10, ephemeral=True)
 
-    @discord.ui.button(
-        label="Send credits",
-        style=discord.ButtonStyle.secondary,
-        custom_id="spryteai:credits:transfer",
-    )
-    async def transfer_button(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ) -> None:
-        cog = await self._cog(interaction)
-        if cog is not None:
-            await interaction.response.send_modal(CreditsTransferModal(cog))
 
 
-class CreditsCommands(commands.GroupCog, group_name="credits", group_description="View and manage community credits"):
+
+class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_description="View and manage Pokémon PokeCreds"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
     async def _community_player(self, interaction: discord.Interaction) -> tuple[int, int]:
         if interaction.guild is None:
-            raise app_commands.NoPrivateMessage("Credits can only be used in a server.")
+            raise app_commands.NoPrivateMessage("PokeCreds can only be used in a server.")
         return await db.resolve_discord_player(interaction.guild, interaction.user)
 
     async def _owner_only(self, interaction: discord.Interaction) -> bool:
         if await self.bot.is_owner(interaction.user):
             return True
         await interaction.response.send_message(
-            "Only the bot owner can adjust player credits.", ephemeral=True
+            "Only the bot owner can adjust player PokeCreds.", ephemeral=True
         )
         return False
 
@@ -154,46 +100,14 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
         _, player_id = await db.resolve_discord_player(interaction.guild, target)
         wallet = await db.get_player_wallet(community_id, player_id)
         embed = discord.Embed(
-            title=f"{target.display_name if isinstance(target, discord.Member) else target.name}'s credits",
-            description=f"**{int(wallet['credits']):,} credits**",
+            title=f"{target.display_name if isinstance(target, discord.Member) else target.name}'s PokeCreds",
+            description=f"**{int(wallet['credits']):,} PokeCreds**",
             color=discord.Color.gold(),
         )
         embed.add_field(name="Lifetime earned", value=f"{int(wallet['lifetime_earned']):,}", inline=True)
         embed.add_field(name="Lifetime spent", value=f"{int(wallet['lifetime_spent']):,}", inline=True)
         await interaction.response.send_message(embed=embed, ephemeral=ephemeral)
 
-    async def _transfer_credits(
-        self,
-        interaction: discord.Interaction,
-        user: discord.Member,
-        amount: int,
-        *,
-        ephemeral: bool,
-    ) -> None:
-        if user.bot:
-            await interaction.response.send_message("You can't transfer credits to a bot.", ephemeral=True)
-            return
-        if user.id == interaction.user.id:
-            await interaction.response.send_message("You can't transfer credits to yourself.", ephemeral=True)
-            return
-        community_id, source_player = await self._community_player(interaction)
-        _, target_player = await db.resolve_discord_player(interaction.guild, user)
-        transferred = await db.transfer_player_credits(
-            community_id, source_player, target_player, int(amount)
-        )
-        if transferred <= 0:
-            await interaction.response.send_message(
-                "The transfer could not be completed. Check your balance and try again.",
-                ephemeral=True,
-            )
-            return
-        note = ""
-        if transferred < int(amount):
-            note = f" You only had enough for {transferred:,} credits, so that amount was sent."
-        await interaction.response.send_message(
-            f"Sent **{transferred:,} credits** to {user.mention}.{note}",
-            ephemeral=ephemeral,
-        )
 
     async def _send_leaderboard(
         self,
@@ -219,22 +133,22 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
         )
         if not rows:
             await interaction.response.send_message(
-                "No credit balances have been recorded yet.", ephemeral=ephemeral
+                "No PokeCreds balances have been recorded yet.", ephemeral=ephemeral
             )
             return
         lines = []
         for index, row in enumerate(rows, start=1):
             display_name = row["display_name"] or f"Player {int(row['player_id'])}"
-            lines.append(f"**{index}.** {display_name} — {int(row['credits']):,} credits")
+            lines.append(f"**{index}.** {display_name} — {int(row['credits']):,} PokeCreds")
         embed = discord.Embed(
-            title="Community credits leaderboard",
+            title="Community PokeCreds leaderboard",
             description="\\n".join(lines),
             color=discord.Color.gold(),
         )
         await interaction.response.send_message(embed=embed, ephemeral=ephemeral)
 
 
-    @app_commands.command(name="balance", description="View your credit balance or another member's")
+    @app_commands.command(name="balance", description="View your PokeCreds balance or another member's")
     @app_commands.guild_only()
     async def balance(
         self,
@@ -243,18 +157,8 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
     ) -> None:
         await self._send_balance(interaction, user or interaction.user, ephemeral=False)
 
-    @app_commands.command(name="transfer", description="Send credits to another member")
-    @app_commands.guild_only()
-    @app_commands.describe(amount="Credits to send")
-    async def transfer(
-        self,
-        interaction: discord.Interaction,
-        user: discord.Member,
-        amount: app_commands.Range[int, 1, 1_000_000_000],
-    ) -> None:
-        await self._transfer_credits(interaction, user, int(amount), ephemeral=False)
 
-    @app_commands.command(name="leaderboard", description="Show the top credit balances in this community")
+    @app_commands.command(name="leaderboard", description="Show the top PokeCreds balances in this community")
     @app_commands.guild_only()
     async def leaderboard(
         self,
@@ -263,21 +167,20 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
     ) -> None:
         await self._send_leaderboard(interaction, limit=int(limit), ephemeral=False)
 
-    @app_commands.command(name="panel", description="Post the interactive credits panel")
+    @app_commands.command(name="panel", description="Post the interactive PokeCreds panel")
     @app_commands.guild_only()
     async def panel(self, interaction: discord.Interaction) -> None:
         embed = discord.Embed(
-            title="SpryteAI Credits",
+            title="SpryteAI PokeCreds",
             description=(
-                "Check your wallet, claim your daily reward, see the community leaderboard, "
-                "or send credits to another member using the buttons below."
+                "Check your wallet, claim your daily reward, and see the community leaderboard."
             ),
             color=discord.Color.gold(),
         )
         embed.set_footer(text="Daily rewards are available once every 24 hours.")
         await interaction.response.send_message(embed=embed, view=CreditsPanel())
 
-    @app_commands.command(name="daily", description="Claim a random credit reward once every 24 hours")
+    @app_commands.command(name="daily", description="Claim a random PokeCreds reward once every 24 hours")
     @app_commands.guild_only()
     async def daily(self, interaction: discord.Interaction) -> None:
         await self._claim_daily(interaction)
@@ -359,18 +262,18 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
 
         if status == "cooldown" and ready_at is not None:
             await interaction.followup.send(
-                f"You already claimed your daily credits. Try again {discord.utils.format_dt(ready_at, style='R')}."
+                f"You already claimed your daily PokeCreds. Try again {discord.utils.format_dt(ready_at, style='R')}."
             )
         elif status == "cap":
             await interaction.followup.send(
-                f"Daily claim unavailable: your balance must stay below {DAILY_SOFT_CAP:,} credits."
+                f"Daily claim unavailable: your balance must stay below {DAILY_SOFT_CAP:,} PokeCreds."
             )
         else:
             await interaction.followup.send(
-                f"You claimed **{reward:,} credits**. Your balance is now **{updated_balance:,}**."
+                f"You claimed **{reward:,} PokeCreds**. Your balance is now **{updated_balance:,}**."
             )
 
-    @app_commands.command(name="add", description="Bot owner: grant credits to one member")
+    @app_commands.command(name="add", description="Bot owner: grant PokeCreds to one member")
     @app_commands.guild_only()
     async def add(
         self,
@@ -383,12 +286,12 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
         community_id, player_id = await db.resolve_discord_player(interaction.guild, user)
         wallet = await db.change_player_credits(community_id, player_id, int(amount))
         await interaction.response.send_message(
-            f"Added **{int(amount):,} credits** to {user.mention}. "
+            f"Added **{int(amount):,} PokeCreds** to {user.mention}. "
             f"New balance: **{int(wallet['credits']):,}**.",
             ephemeral=True,
         )
 
-    @app_commands.command(name="set", description="Bot owner: set one member's credit balance")
+    @app_commands.command(name="set", description="Bot owner: set one member's PokeCreds balance")
     @app_commands.guild_only()
     async def set_balance(
         self,
@@ -412,7 +315,7 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
             int(amount),
         )
         await interaction.response.send_message(
-            f"Set {user.mention}'s balance to **{int(wallet['credits']):,} credits**.",
+            f"Set {user.mention}'s balance to **{int(wallet['credits']):,} PokeCreds**.",
             ephemeral=True,
         )
 
