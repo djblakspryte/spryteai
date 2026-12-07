@@ -4074,7 +4074,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         users_sql = 'DELETE FROM pokecord_poke_data_scoped WHERE "uid" = $1 AND "ownerid" = $2'
         await helpers.transaction_postgresDatabase(users_sql, uid, ctx.author.id)
         community_id, player_id = await db.resolve_discord_player(ctx.guild, ctx.author)
-        await db.change_player_PokeCreds(community_id, player_id, 100)
+        await db.change_player_credits(community_id, player_id, 100)
         await ctx.send(f"{pokename.capitalize()} has been released. Farewell!\n100 PokeCreds added to your PokéNav wallet!")
 
     @app_commands.command(name="trade", description="Trade Pokémon with another member")
@@ -5315,7 +5315,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             gym_reward_multiplier = 1.0 + (max(0, gym_facility_level - 1) * 0.03)
             reward = max(1, int(round(reward * gym_reward_multiplier)))
             _, gym_player_id = await db.resolve_discord_player(ctx.guild, ctx.author)
-            await db.change_player_PokeCreds(community_id, gym_player_id, reward)
+            await db.change_player_credits(community_id, gym_player_id, reward)
         _, old_name, new_name, levelup, new_level, evolved = await self.addExpLvlUp(
             ctx.author, player_data, True
         )
@@ -5569,7 +5569,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         await db.get_player_wallet(community_id, player_id)
         async with db.tenant_connection(community_id) as conn:
             async with conn.transaction():
-                wallet = await db.spend_player_PokeCreds(
+                wallet = await db.spend_player_credits(
                     community_id, player_id, total_cost, connection=conn
                 )
                 if wallet is not None:
@@ -5583,12 +5583,12 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             current = await db.get_player_wallet(community_id, player_id)
             return {
                 "ok": False,
-                "reason": "insufficient_PokeCreds",
+                "reason": "insufficient_credits",
                 "item_name": item_name,
                 "quantity": quantity,
                 "unit_cost": unit_cost,
                 "total_cost": total_cost,
-                "balance": int(current["PokeCreds"] or 0),
+                "balance": int(current["credits"] or 0),
                 "mart_level": mart_level,
                 "discount": mart_discount,
             }
@@ -5599,7 +5599,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             "quantity": quantity,
             "unit_cost": unit_cost,
             "total_cost": total_cost,
-            "balance": int(wallet["PokeCreds"]),
+            "balance": int(wallet["credits"]),
             "mart_level": mart_level,
             "discount": mart_discount,
             "sprite_url": sprite,
