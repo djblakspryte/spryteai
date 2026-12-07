@@ -18,6 +18,60 @@ DAILY_COOLDOWN = timedelta(hours=24)
 DAILY_SOFT_CAP = 50_000
 
 
+
+
+class CreditsPanel(discord.ui.View):
+    def __init__(self) -> None:
+        super().__init__(timeout=None)
+
+    async def _cog(self, interaction: discord.Interaction) -> "CreditsCommands | None":
+        cog = interaction.client.get_cog("CreditsCommands")
+        if cog is None:
+            await interaction.response.send_message(
+                "The credits panel is temporarily unavailable.", ephemeral=True
+            )
+            return None
+        return cog
+
+    @discord.ui.button(
+        label="Balance",
+        style=discord.ButtonStyle.secondary,
+        custom_id="spryteai:credits:balance",
+    )
+    async def balance_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        cog = await self._cog(interaction)
+        if cog is not None:
+            await cog._send_balance(interaction, interaction.user, ephemeral=True)
+
+    @discord.ui.button(
+        label="Claim daily",
+        style=discord.ButtonStyle.success,
+        custom_id="spryteai:credits:daily",
+    )
+    async def daily_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        cog = await self._cog(interaction)
+        if cog is not None:
+            await cog._claim_daily(interaction)
+
+    @discord.ui.button(
+        label="Leaderboard",
+        style=discord.ButtonStyle.primary,
+        custom_id="spryteai:credits:leaderboard",
+    )
+    async def leaderboard_button(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        cog = await self._cog(interaction)
+        if cog is not None:
+            await cog._send_leaderboard(interaction, limit=10, ephemeral=True)
+
+
+
+
 class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_description="View and manage Pokémon PokeCreds"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -35,32 +89,32 @@ class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_descripti
         )
         return False
 
-    @app_commands.command(name="balance", description="View your PokeCreds balance or another member's")
-    @app_commands.guild_only()
-    async def balance(
+    async def _send_balance(
         self,
         interaction: discord.Interaction,
-        user: discord.Member | None = None,
+        target: discord.Member | discord.User,
+        *,
+        ephemeral: bool,
     ) -> None:
         community_id, _ = await self._community_player(interaction)
-        target = user or interaction.user
         _, player_id = await db.resolve_discord_player(interaction.guild, target)
         wallet = await db.get_player_wallet(community_id, player_id)
         embed = discord.Embed(
-            title=f"{target.display_name}'s PokeCreds",
+            title=f"{target.display_name if isinstance(target, discord.Member) else target.name}'s PokeCreds",
             description=f"**{int(wallet['credits']):,} PokeCreds**",
             color=discord.Color.gold(),
         )
         embed.add_field(name="Lifetime earned", value=f"{int(wallet['lifetime_earned']):,}", inline=True)
         embed.add_field(name="Lifetime spent", value=f"{int(wallet['lifetime_spent']):,}", inline=True)
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed, ephemeral=ephemeral)
 
-    @app_commands.command(name="leaderboard", description="Show the top PokeCreds balances in this community")
-    @app_commands.guild_only()
-    async def leaderboard(
+
+    async def _send_leaderboard(
         self,
         interaction: discord.Interaction,
-        limit: app_commands.Range[int, 1, 25] = 10,
+        *,
+        limit: int,
+        ephemeral: bool,
     ) -> None:
         community_id, _ = await self._community_player(interaction)
         rows = await db.fetch(
@@ -78,23 +132,61 @@ class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_descripti
             int(limit),
         )
         if not rows:
-            await interaction.response.send_message("No PokeCreds balances have been recorded yet.")
+            await interaction.response.send_message(
+                "No PokeCreds balances have been recorded yet.", ephemeral=ephemeral
+            )
             return
-
         lines = []
         for index, row in enumerate(rows, start=1):
             display_name = row["display_name"] or f"Player {int(row['player_id'])}"
             lines.append(f"**{index}.** {display_name} — {int(row['credits']):,} PokeCreds")
         embed = discord.Embed(
             title="Community PokeCreds leaderboard",
-            description="\n".join(lines),
+            description="\\n".join(lines),
             color=discord.Color.gold(),
         )
-        await interaction.response.send_message(embed=embed)
+        await interaction.response.send_message(embed=embed, ephemeral=ephemeral)
+
+
+    @app_commands.command(name="balance", description="View your credit balance or another member's")
+    @app_commands.guild_only()
+    async def balance(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member | None = None,
+    ) -> None:
+        await self._send_balance(interaction, user or interaction.user, ephemeral=False)
+
+
+    @app_commands.command(name="leaderboard", description="Show the top credit balances in this community")
+    @app_commands.guild_only()
+    async def leaderboard(
+        self,
+        interaction: discord.Interaction,
+        limit: app_commands.Range[int, 1, 25] = 10,
+    ) -> None:
+        await self._send_leaderboard(interaction, limit=int(limit), ephemeral=False)
+
+    @app_commands.command(name="panel", description="Post the interactive credits panel")
+    @app_commands.guild_only()
+    async def panel(self, interaction: discord.Interaction) -> None:
+        embed = discord.Embed(
+            title="SpryteAI PokeCreds",
+            description=(
+                "Check your wallet, claim your daily reward, and see the community leaderboard."
+                ""
+            ),
+            color=discord.Color.gold(),
+        )
+        embed.set_footer(text="Daily rewards are available once every 24 hours.")
+        await interaction.response.send_message(embed=embed, view=CreditsPanel())
 
     @app_commands.command(name="daily", description="Claim a random PokeCreds reward once every 24 hours")
     @app_commands.guild_only()
     async def daily(self, interaction: discord.Interaction) -> None:
+        await self._claim_daily(interaction)
+
+    async def _claim_daily(self, interaction: discord.Interaction) -> None:
         community_id, player_id = await self._community_player(interaction)
         await interaction.response.defer()
         await db.get_player_wallet(community_id, player_id)
@@ -175,14 +267,14 @@ class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_descripti
             )
         elif status == "cap":
             await interaction.followup.send(
-                f"Daily claim unavailable: your balance must stay below {DAILY_SOFT_CAP:,} PokeCreds."
+                f"Daily claim unavailable: your balance must stay below {DAILY_SOFT_CAP :,} PokeCreds."
             )
         else:
             await interaction.followup.send(
                 f"You claimed **{reward:,} PokeCreds**. Your balance is now **{updated_balance:,}**."
             )
 
-    @app_commands.command(name="add", description="Bot owner: grant PokeCreds to one member")
+    @app_commands.command(name="add", description="Bot owner: grant credits to one member")
     @app_commands.guild_only()
     async def add(
         self,
@@ -243,4 +335,5 @@ async def setup(bot: commands.Bot) -> None:
         """
     )
     await bot.add_cog(CreditsCommands(bot))
+    bot.add_view(CreditsPanel())
     log.info("Cog loaded: CreditsCommands")
