@@ -16,9 +16,11 @@ These boundaries are intended to keep the economy gameplay-only. Discord's gambl
 
 The bot currently supports linking a Steam account, viewing Isle data, parking a dinosaur, and requesting a restore. A restore can target the current location or the saved location. The Isle repository currently reads SpryteBridge MariaDB data; economy balances should be stored separately and must be scoped to the Discord community and player.
 
-## Recommended first sink
+## Store item
 
-Keep a normal restore to the current in-game location free. Consider a fixed IsleCreds fee only for restoring at the saved location, which is an existing optional convenience. Do not charge for the core park action. Do not sell growth, health, stamina, combat advantages, or randomness with this currency.
+Keep parking and restoring dinosaurs free. The first store product should be a fixed-price, single-use **Growth Catalyst** bought with IsleCreds. It should apply a disclosed, deterministic growth increase to one selected dinosaur. Do not sell randomized rewards, rerolls, or growth multipliers.
+
+The intended target scope is any dinosaur instance on the server, including AI dinosaurs. The player must select an identifiable dinosaur instance; the server integration must verify the target and prevent duplicate use. The current bot integration can identify linked players' active dinosaurs, but it does not yet expose a selector or growth action for AI instances. SpryteBridge support is needed before advertising AI-targeting as available.
 
 ## Proposed earning source
 
@@ -26,4 +28,4 @@ Award IsleCreds from verified Isle server activity recorded by SpryteBridge, wit
 
 ## Implementation status
 
-The separate `isle_player_wallets` table is installed additively at startup and is keyed by community and player. Balance commands, earnings, and fees are not enabled yet. The saved-location restore fee needs a confirmed amount and an earnings rate before it can be safely enabled.
+The separate `isle_player_wallets` table is installed additively at startup and is keyed by community and player. Store, inventory, earnings, and growth application are not implemented yet. The Growth Catalyst's growth amount and price need to be defined, and the bridge needs an AI-instance targeting path before the full target scope can be enabled.
