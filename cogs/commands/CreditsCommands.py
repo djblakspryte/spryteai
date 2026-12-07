@@ -148,7 +148,7 @@ class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_descripti
         await interaction.response.send_message(embed=embed, ephemeral=ephemeral)
 
 
-    @app_commands.command(name="balance", description="View your credit balance or another member's")
+    @app_commands.command(name="balance", description="View your PokeCreds balance or another member's")
     @app_commands.guild_only()
     async def balance(
         self,
@@ -158,7 +158,7 @@ class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_descripti
         await self._send_balance(interaction, user or interaction.user, ephemeral=False)
 
 
-    @app_commands.command(name="leaderboard", description="Show the top credit balances in this community")
+    @app_commands.command(name="leaderboard", description="Show the top PokeCreds balances in this community")
     @app_commands.guild_only()
     async def leaderboard(
         self,
@@ -167,14 +167,13 @@ class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_descripti
     ) -> None:
         await self._send_leaderboard(interaction, limit=int(limit), ephemeral=False)
 
-    @app_commands.command(name="panel", description="Post the interactive credits panel")
+    @app_commands.command(name="panel", description="Post the interactive PokeCreds panel")
     @app_commands.guild_only()
     async def panel(self, interaction: discord.Interaction) -> None:
         embed = discord.Embed(
             title="SpryteAI PokeCreds",
             description=(
                 "Check your wallet, claim your daily reward, and see the community leaderboard."
-                ""
             ),
             color=discord.Color.gold(),
         )
@@ -267,14 +266,14 @@ class CreditsCommands(commands.GroupCog, group_name="pokecreds", group_descripti
             )
         elif status == "cap":
             await interaction.followup.send(
-                f"Daily claim unavailable: your balance must stay below {DAILY_SOFT_CAP :,} PokeCreds."
+                f"Daily claim unavailable: your balance must stay below {DAILY_SOFT_CAP:,} PokeCreds."
             )
         else:
             await interaction.followup.send(
                 f"You claimed **{reward:,} PokeCreds**. Your balance is now **{updated_balance:,}**."
             )
 
-    @app_commands.command(name="add", description="Bot owner: grant credits to one member")
+    @app_commands.command(name="add", description="Bot owner: grant PokeCreds to one member")
     @app_commands.guild_only()
     async def add(
         self,
