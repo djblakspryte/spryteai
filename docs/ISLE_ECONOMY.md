@@ -18,9 +18,16 @@ The bot currently supports linking a Steam account, viewing Isle data, parking a
 
 ## Store item
 
-Keep parking and restoring dinosaurs free. The first store product should be a fixed-price, single-use **Growth Catalyst** bought with IsleCreds. It should apply a disclosed, deterministic growth increase to one selected dinosaur. Do not sell randomized rewards, rerolls, or growth multipliers.
+Keep parking and restoring dinosaurs free. The first store product should be a fixed-price, single-use **Growth Catalyst** bought with IsleCreds. On use, it should:
 
-The intended target scope is any dinosaur instance on the server, including AI dinosaurs. The player must select an identifiable dinosaur instance; the server integration must verify the target and prevent duplicate use. The current bot integration can identify linked players' active dinosaurs, but it does not yet expose a selector or growth action for AI instances. SpryteBridge support is needed before advertising AI-targeting as available.
+1. Set growth to **60%**.
+2. Let the player choose the first **two mutations**.
+3. Set each **A, B, and Y diet meter to 60%**.
+4. Fill hunger and water to **100%**.
+
+Keep this deterministic and disclose the full effect before purchase. Do not sell randomized rewards, rerolls, or growth multipliers.
+
+The intended target scope is any dinosaur instance on the server, including AI dinosaurs. The player must select an identifiable dinosaur instance; the server integration must verify the target and prevent duplicate use. The current bot integration can identify linked players' active dinosaurs, but it does not yet expose a selector or growth action for AI instances. SpryteBridge support is needed before advertising AI-targeting as available. Mutation and nutrition handling must also be verified for each AI class before enabling the item on it.
 
 ## Proposed earning source
 
@@ -28,4 +35,4 @@ Award IsleCreds from verified Isle server activity recorded by SpryteBridge, wit
 
 ## Implementation status
 
-The separate `isle_player_wallets` table is installed additively at startup and is keyed by community and player. Store, inventory, earnings, and growth application are not implemented yet. The Growth Catalyst's growth amount and price need to be defined, and the bridge needs an AI-instance targeting path before the full target scope can be enabled.
+The separate `isle_player_wallets` table is installed additively at startup and is keyed by community and player. Store, inventory, earnings, and growth application are not implemented yet. The Growth Catalyst effect is defined above; its fixed store price and IsleCreds earning rules remain open. The bridge needs an AI-instance targeting path before the full target scope can be enabled.
