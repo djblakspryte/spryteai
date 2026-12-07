@@ -26,4 +26,4 @@ Award IsleCreds from verified Isle server activity recorded by SpryteBridge, wit
 
 ## Implementation status
 
-This document is a policy and product proposal. The Isle wallet, earnings, and fees are not implemented yet. In particular, the saved-location restore fee needs a confirmed amount and an earnings rate before it can be safely enabled.
+The separate `isle_player_wallets` table is installed additively at startup and is keyed by community and player. Balance commands, earnings, and fees are not enabled yet. The saved-location restore fee needs a confirmed amount and an earnings rate before it can be safely enabled.
