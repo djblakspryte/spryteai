@@ -5343,14 +5343,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             description=(
                 f"{ctx.author.mention} defeated **{leader_data['name']}**!\n"
                 f"{badge_text}\n"
-                f"⚔️ Pokémon used: **{len(used_entries)}** · Survivors: **{survivors}/{len(player_team)}**\n"
-                (
-                    f"💰 **{reward:,} credits** awarded\n"
-                    if reward
-                    else "💰 No repeat Credit reward; first-clear reward already claimed\n"
-                )
-                f"📛 Region progress: **{count}/{len(GYM_LEADERS[region])}** leaders defeated"
-                f"{extras}"
+                f"⚔️ Pokémon used: **{len(used_entries)}** · Survivors: **{survivors}/{len(player_team)}**\\n"\n                + (\n                    f"💰 **{reward:,} credits** awarded\\n"\n                    if reward\n                    else "💰 No repeat Credit reward; first-clear reward already claimed\\n"\n                )\n                + f"📛 Region progress: **{count}/{len(GYM_LEADERS[region])}** leaders defeated"\n                + f"{extras}"
             ),
             color=0xFFD700,
         )
