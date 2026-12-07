@@ -20,9 +20,9 @@ The bot currently supports linking a Steam account, viewing Isle data, parking a
 
 Keep parking and restoring dinosaurs free. The first store product should be a fixed-price, single-use **Growth Catalyst** bought with IsleCreds. On use, it should:
 
-1. Set growth to **60%**.
+1. Set growth to about **60%**.
 2. Let the player choose the first **two mutations**.
-3. Set each **A, B, and Y diet meter to 60%**.
+3. After those choices, set each **A, B, and Y diet meter to 60%**.
 4. Fill hunger and water to **100%**.
 
 Keep this deterministic and disclose the full effect before purchase. Do not sell randomized rewards, rerolls, or growth multipliers.
