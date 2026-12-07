@@ -2,15 +2,16 @@
 
 ## Currency scope
 
-Credits belong to the PokéCord economy. They have no cash-out, external redemption, or player-to-player transfer path. Credits may be earned through Pokémon gameplay and spent only on fixed-price Pokémon items and services. Do not use them for Isle services or other SpryteAI features.
+Credits belong to the Pokémon economy across PokéCord, PokéNav, and Pokémon raids. They have no cash-out, external redemption, or player-to-player transfer path. Credits may be earned through Pokémon gameplay and spent only on fixed-price Pokémon items and services. Do not use them for Isle services or other SpryteAI features.
 
-There is currently no user-facing Credits purchase command. If a Patreon or other paid benefit is added later, its allowance must remain nontransferable and must never fund spins, wagers, raffles, randomized prizes, or other chance-based rewards.
+There is currently no user-facing Credits purchase command.
 
 ## Earnings
 
 - Gym Leaders pay a fixed, deterministic Credit reward on the first victory only. Rematches still award Pokémon progression, badges, mastery, and other non-Credit progression, but no additional Credits.
 - Daily Credits remain free to claim with no entry fee.
 - Pokémon release continues to grant its explicit fixed Credit amount.
+- Pokémon raid participation grants its defined gameplay reward; raid rewards are not wager payouts.
 - PvP battles award progression only. No Credits are taken from the loser or given to the winner.
 
 ## Spending
@@ -26,7 +27,7 @@ If a Pokémon-themed slot feature is added, keep it separate from Credits:
 - Spins use free-only, non-purchasable, nontransferable tickets.
 - Tickets cannot convert to Credits or buy standard Pokémon items/services.
 - Prizes are slot-exclusive cosmetics with no transfer, sale, cash-out, or conversion path.
-- Never grant slot currency or slot access as a Patreon paid benefit.
+- Do not tie paid Patreon benefits or Discord paid access to slot currency or slot play.
 - Discord's Monetization Policy prohibits monetizing content associated with simulated casinos and their games. If using Discord monetization, the conservative approach is to exclude the slot feature from the monetized offering or omit it.
 
 ## Policy references
