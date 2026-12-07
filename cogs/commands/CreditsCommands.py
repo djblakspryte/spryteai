@@ -55,41 +55,6 @@ class CreditsCommands(commands.GroupCog, group_name="credits", group_description
         embed.add_field(name="Lifetime spent", value=f"{int(wallet['lifetime_spent']):,}", inline=True)
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="transfer", description="Send credits to another member")
-    @app_commands.guild_only()
-    @app_commands.describe(amount="Credits to send")
-    async def transfer(
-        self,
-        interaction: discord.Interaction,
-        user: discord.Member,
-        amount: app_commands.Range[int, 1, 1_000_000_000],
-    ) -> None:
-        if user.bot:
-            await interaction.response.send_message("You can't transfer credits to a bot.", ephemeral=True)
-            return
-        if user.id == interaction.user.id:
-            await interaction.response.send_message("You can't transfer credits to yourself.", ephemeral=True)
-            return
-
-        community_id, source_player = await self._community_player(interaction)
-        _, target_player = await db.resolve_discord_player(interaction.guild, user)
-        transferred = await db.transfer_player_credits(
-            community_id, source_player, target_player, int(amount)
-        )
-        if transferred <= 0:
-            await interaction.response.send_message(
-                "The transfer could not be completed. Check your balance and try again.",
-                ephemeral=True,
-            )
-            return
-
-        note = ""
-        if transferred < int(amount):
-            note = f" You only had enough for {transferred:,} credits, so that amount was sent."
-        await interaction.response.send_message(
-            f"Sent **{transferred:,} credits** to {user.mention}.{note}"
-        )
-
     @app_commands.command(name="leaderboard", description="Show the top credit balances in this community")
     @app_commands.guild_only()
     async def leaderboard(
