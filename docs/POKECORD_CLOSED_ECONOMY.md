@@ -8,9 +8,9 @@ There is currently no user-facing PokeCreds purchase command.
 
 ## Earnings
 
-- Gym Leaders pay a fixed, deterministic PokeCreds reward on the first victory only. Rematches still award Pokémon progression, badges, mastery, and other non-Credit progression, but no additional PokeCreds.
+- Gym Leaders pay a fixed, deterministic PokeCreds reward on the first victory only. Rematches still award Pokémon progression, badges, mastery, and other non-currency progression, but no additional PokeCreds.
 - Daily PokeCreds remain free to claim with no entry fee.
-- Pokémon release continues to grant its explicit fixed Credit amount.
+- Pokémon release continues to grant its explicit fixed PokeCreds amount.
 - Pokémon raid participation grants its defined gameplay reward; raid rewards are not wager payouts.
 - PvP battles award progression only. No PokeCreds are taken from the loser or given to the winner.
 
