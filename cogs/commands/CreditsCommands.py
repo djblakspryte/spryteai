@@ -28,7 +28,7 @@ class CreditsPanel(discord.ui.View):
         cog = interaction.client.get_cog("CreditsCommands")
         if cog is None:
             await interaction.response.send_message(
-                "The credits panel is temporarily unavailable.", ephemeral=True
+                "The PokeCreds panel is temporarily unavailable.", ephemeral=True
             )
             return None
         return cog
