@@ -186,6 +186,7 @@ def xp_progress_bar(percent: float, segments: int = 10) -> str:
     return "█" * filled + "░" * (segments - filled)
 
 
+
 def setGender(name):
     female_only = ["nidoran-f", 'nidorina', 'nidoqueen', 'chansey', 'kangaskhan', 'jynx']
     male_only = ["nidoran-m", 'nidorino', 'nidoking', 'hitmonlee', 'hitmonchan', 'taurus']
@@ -4426,6 +4427,7 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         except discord.Forbidden:
             pass
 
+
     async def _build_gym_pokemon(self, species: str, level: int, *, ace: bool = False) -> dict:
         pokemon = await self.api.pokemon(species)
         moves = await select_damaging_moves(self.api, pokemon)
@@ -5308,13 +5310,12 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
         except Exception:
             log.exception("Unable to record Gym mastery/world progression")
 
-        reward = 0
-        if first_win:
-            reward = (player_level * 100) + (int(leader_data["order"]) * 250) + 1000
-            gym_facility_level = await db.get_facility_level(community_id, "community-gym")
-            gym_reward_multiplier = 1.0 + (max(0, gym_facility_level - 1) * 0.03)
-            reward = max(1, int(round(reward * gym_reward_multiplier)))
-            _, gym_player_id = await db.resolve_discord_player(ctx.guild, ctx.author)
+        reward = ((player_level * 100) + (int(leader_data["order"]) * 250) + 1000) if first_win else 0
+        gym_facility_level = await db.get_facility_level(community_id, "community-gym")
+        gym_reward_multiplier = 1.0 + (max(0, gym_facility_level - 1) * 0.03) if first_win else 1.0
+        reward = max(1, int(round(reward * gym_reward_multiplier)))
+        _, gym_player_id = await db.resolve_discord_player(ctx.guild, ctx.author)
+        if reward:
             await db.change_player_credits(community_id, gym_player_id, reward)
         _, old_name, new_name, levelup, new_level, evolved = await self.addExpLvlUp(
             ctx.author, player_data, True
@@ -5343,7 +5344,10 @@ class PokeCord(commands.GroupCog, group_name="pokemon", group_description="Catch
             description=(
                 f"{ctx.author.mention} defeated **{leader_data['name']}**!\n"
                 f"{badge_text}\n"
-                f"⚔️ Pokémon used: **{len(used_entries)}** · Survivors: **{survivors}/{len(player_team)}**\\n"\n                + (\n                    f"💰 **{reward:,} PokeCreds** awarded\\n"\n                    if reward\n                    else "💰 No repeat PokeCreds reward; first-clear reward already claimed\\n"\n                )\n                + f"📛 Region progress: **{count}/{len(GYM_LEADERS[region])}** leaders defeated"\n                + f"{extras}"
+                f"⚔️ Pokémon used: **{len(used_entries)}** · Survivors: **{survivors}/{len(player_team)}**\n"
+                ("💰 No repeat PokeCreds reward; first-clear reward already claimed\n" if not first_win else f"💰 **{reward:,} PokeCreds** awarded\n")
+                f"📛 Region progress: **{count}/{len(GYM_LEADERS[region])}** leaders defeated"
+                f"{extras}"
             ),
             color=0xFFD700,
         )
