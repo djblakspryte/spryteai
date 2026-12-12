@@ -119,7 +119,7 @@ class IsleStorePanel(discord.ui.View):
         if self.selected_species is None:
             await interaction.response.send_message("Choose a dinosaur species first.", ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer()
         try:
             result = await (await self.cog._economy()).buy_growth_pass(
                 interaction.user.id, self.selected_species, interaction.id
@@ -136,7 +136,19 @@ class IsleStorePanel(discord.ui.View):
                     f"**{discord.utils.escape_markdown(result['species'])}** for "
                     f"{result['price']:,} Isle Credits. Remaining balance: {result['balance']:,}."
                 )
-                await interaction.edit_original_response(content=message, embed=None, view=None)
+                from spryte_isle.vault_panel import VaultMenu
+                isle_cog = interaction.client.get_cog("isle")
+                if isle_cog is not None:
+                    menu = VaultMenu(self.owner, isle_cog)
+                    await interaction.edit_original_response(content=message, embed=menu.card(), view=menu)
+                else:
+                    from spryte_isle.vault_panel import VaultMenu
+                isle_cog = interaction.client.get_cog("isle")
+                if isle_cog is not None:
+                    menu = VaultMenu(self.owner, isle_cog)
+                    await interaction.edit_original_response(content=message, embed=menu.card(), view=menu)
+                else:
+                    await interaction.edit_original_response(content=message, embed=None, view=None)
                 return
             await interaction.followup.send(message, ephemeral=True)
         except Exception:
@@ -207,7 +219,7 @@ class IsleRedemptionPanel(discord.ui.View):
         if self.purchase_id is None:
             await interaction.response.send_message("Choose a Growth Pass first.", ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer()
         try:
             result = await (await self.cog._economy()).request_redemption(
                 interaction.user.id, self.purchase_id
