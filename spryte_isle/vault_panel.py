@@ -215,6 +215,3 @@ class VaultMenu(discord.ui.View):
         await interaction.response.edit_message(embed=view.card(), view=view, attachments=[])
         self.stop()
 
-    @discord.ui.button(label="Buy Dino", style=discord.ButtonStyle.secondary, disabled=True)
-    async def buy(self, interaction, button):
-        pass
