@@ -215,3 +215,33 @@ class VaultMenu(discord.ui.View):
         await interaction.response.edit_message(embed=view.card(), view=view, attachments=[])
         self.stop()
 
+    async def _economy_cog(self, interaction):
+        cog = interaction.client.get_cog("IsleEconomyCommands")
+        if cog is None:
+            await interaction.response.send_message("The Isle economy is temporarily unavailable.", ephemeral=True)
+        return cog
+
+    @discord.ui.button(label="Balance", style=discord.ButtonStyle.secondary, row=1)
+    async def balance(self, interaction, button):
+        cog = await self._economy_cog(interaction)
+        if cog is not None:
+            await cog.balance.callback(cog, interaction)
+
+    @discord.ui.button(label="Claim Daily", style=discord.ButtonStyle.success, row=1)
+    async def daily(self, interaction, button):
+        cog = await self._economy_cog(interaction)
+        if cog is not None:
+            await cog.daily.callback(cog, interaction)
+
+    @discord.ui.button(label="Buy Dino", style=discord.ButtonStyle.primary, row=2)
+    async def buy(self, interaction, button):
+        cog = await self._economy_cog(interaction)
+        if cog is not None:
+            await cog.open_store(interaction, self.owner)
+
+    @discord.ui.button(label="Redeem Pass", style=discord.ButtonStyle.success, row=2)
+    async def redeem(self, interaction, button):
+        cog = await self._economy_cog(interaction)
+        if cog is not None:
+            await cog.open_redemptions(interaction, self.owner)
+
