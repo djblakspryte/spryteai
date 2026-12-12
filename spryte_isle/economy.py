@@ -111,7 +111,7 @@ class IsleEconomy:
             FROM spryte_isle_grow_catalog
             WHERE server_id=%s AND enabled=1 AND species LIKE %s
             ORDER BY price, species LIMIT %s
-        """, (self.repo.server_id, f"%{query}%", max(1, min(limit, 25))))
+        """, (self.repo.server_id, f"%{query}%", max(1, min(limit, 500))))
 
     async def buy_growth_pass(
         self, discord_id: int, species: str, interaction_id: int
