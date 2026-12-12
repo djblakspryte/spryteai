@@ -20,6 +20,170 @@ from spryte_isle.economy import (
 log = logging.getLogger(__name__)
 
 
+class IsleEconomyPanel(discord.ui.View):
+    """Private shortcuts for the shared Isle panel."""
+    def __init__(self, owner: int, cog: "IsleEconomyCommands") -> None:
+        super().__init__(timeout=300)
+        self.owner = owner
+        self.cog = cog
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.owner:
+            return True
+        await interaction.response.send_message("Open the Isle panel to use your own economy controls.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="Balance", style=discord.ButtonStyle.secondary, row=0)
+    async def balance_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            wallet = await (await self.cog._economy()).balance(interaction.user.id)
+            if wallet is None:
+                message = "Link your Steam account first with /isle link."
+            else:
+                message = (
+                    f"**Isle Credits:** {wallet['credits']:,}\\n"
+                    f"Lifetime earned: {wallet['lifetime_earned']:,} · spent: {wallet['lifetime_spent']:,}"
+                )
+            await interaction.followup.send(message, ephemeral=True)
+        except Exception:
+            await self.cog._error(interaction)
+
+    @discord.ui.button(label="Claim Daily", style=discord.ButtonStyle.success, row=0)
+    async def daily_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            reward = random.randint(DAILY_MIN_CREDITS, DAILY_MAX_CREDITS)
+            result = await (await self.cog._economy()).claim_daily(interaction.user.id, reward)
+            if result["status"] == "unlinked":
+                message = "Link your Steam account first with /isle link."
+            elif result["status"] == "cooldown":
+                ready = result["ready_at"].replace(tzinfo=timezone.utc)
+                message = f"You can claim again {discord.utils.format_dt(ready, style='R')}."
+            elif result["status"] == "cap":
+                message = f"Daily claim unavailable: your balance is at the {DAILY_SOFT_CAP:,}-credit cap."
+            else:
+                message = f"You claimed **{result['reward']:,} Isle Credits**. Balance: **{result['balance']:,}**."
+            await interaction.followup.send(message, ephemeral=True)
+        except Exception:
+            await self.cog._error(interaction)
+
+    @discord.ui.button(label="Buy Dino", style=discord.ButtonStyle.primary, row=0)
+    async def buy_dino_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.cog.open_store(interaction, self.owner)
+
+
+class IsleStorePanel(discord.ui.View):
+    """Paginated species selector for Growth Pass purchases."""
+    def __init__(self, owner: int, cog: "IsleEconomyCommands", rows: list[dict]) -> None:
+        super().__init__(timeout=300)
+        self.owner = owner
+        self.cog = cog
+        self.rows = rows
+        self.page = 0
+        self.selected_species: str | None = None
+        self._add_selector()
+        self.previous_button = discord.ui.Button(label="Previous", style=discord.ButtonStyle.secondary, row=1, disabled=True)
+        self.previous_button.callback = self.previous
+        self.add_item(self.previous_button)
+        self.next_button = discord.ui.Button(label="Next", style=discord.ButtonStyle.secondary, row=1, disabled=len(rows) <= 25)
+        self.next_button.callback = self.next
+        self.add_item(self.next_button)
+        self.buy_button = discord.ui.Button(label="Purchase selected", style=discord.ButtonStyle.success, row=2, disabled=True)
+        self.buy_button.callback = self.purchase
+        self.add_item(self.buy_button)
+
+    def _page_rows(self) -> list[dict]:
+        return self.rows[self.page * 25:(self.page + 1) * 25]
+
+    def _add_selector(self) -> None:
+        options = [
+            discord.SelectOption(
+                label=str(row["species"])[:100],
+                value=str(row["species"]),
+                description=f"{row['tier']} · {int(row['price']):,} Isle Credits"[:100],
+            )
+            for row in self._page_rows()
+        ]
+        self.selector = discord.ui.Select(
+            placeholder="Choose a dinosaur species",
+            options=options,
+            row=0,
+        )
+        self.selector.callback = self.select_species
+        self.add_item(self.selector)
+
+    def card(self) -> discord.Embed:
+        lines = [
+            f"**{discord.utils.escape_markdown(row['species'])}** · "
+            f"{discord.utils.escape_markdown(row['tier'])} · {int(row['price']):,} Isle Credits"
+            for row in self._page_rows()
+        ]
+        return discord.Embed(
+            title="Buy a Growth Pass",
+            description="Choose a species, then purchase its pass.\\n\\n" + "\\n".join(lines),
+            color=0xB49762,
+        ).set_footer(text=f"Page {self.page + 1} of {max(1, (len(self.rows) + 24) // 25)}")
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.owner:
+            return True
+        await interaction.response.send_message("Open the Isle panel to use your own store.", ephemeral=True)
+        return False
+
+    async def select_species(self, interaction: discord.Interaction) -> None:
+        self.selected_species = self.selector.values[0]
+        self.buy_button.disabled = False
+        await interaction.response.edit_message(embed=self.card(), view=self)
+
+    async def previous(self, interaction: discord.Interaction) -> None:
+        self.page = max(0, self.page - 1)
+        self.selected_species = None
+        self.buy_button.disabled = True
+        self.previous_button.disabled = self.page == 0
+        self.next_button.disabled = False
+        self.remove_item(self.selector)
+        self._add_selector()
+        await interaction.response.edit_message(embed=self.card(), view=self)
+
+    async def next(self, interaction: discord.Interaction) -> None:
+        self.page = min((len(self.rows) - 1) // 25, self.page + 1)
+        self.selected_species = None
+        self.buy_button.disabled = True
+        self.previous_button.disabled = False
+        self.next_button.disabled = (self.page + 1) * 25 >= len(self.rows)
+        self.remove_item(self.selector)
+        self._add_selector()
+        await interaction.response.edit_message(embed=self.card(), view=self)
+
+    async def purchase(self, interaction: discord.Interaction) -> None:
+        if self.selected_species is None:
+            await interaction.response.send_message("Choose a dinosaur species first.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            result = await (await self.cog._economy()).buy_growth_pass(
+                interaction.user.id, self.selected_species, interaction.id
+            )
+            if result["status"] == "unlinked":
+                message = "Link your Steam account first with /isle link."
+            elif result["status"] == "unavailable":
+                message = "That species is no longer available in the Isle store."
+            elif result["status"] == "insufficient":
+                message = f"You need {result['price']:,} Isle Credits but have {result['balance']:,}."
+            else:
+                message = (
+                    f"Purchased a **{result['tier']} Growth Pass** for "
+                    f"**{discord.utils.escape_markdown(result['species'])}** for "
+                    f"{result['price']:,} Isle Credits. Remaining balance: {result['balance']:,}."
+                )
+                await interaction.edit_original_response(content=message, embed=None, view=None)
+                return
+            await interaction.followup.send(message, ephemeral=True)
+        except Exception:
+            await self.cog._error(interaction)
+
+
 class IsleEconomyCommands(commands.GroupCog, group_name="isle-economy",
                           group_description="Earn and spend The Isle server credits"):
     def __init__(self, bot: commands.Bot) -> None:
@@ -35,6 +199,22 @@ class IsleEconomyCommands(commands.GroupCog, group_name="isle-economy",
         if self._repo is None:
             self._repo = await IsleRepository.connect()
         return IsleEconomy(self._repo)
+
+    async def open_store(self, interaction: discord.Interaction, owner: int) -> None:
+        try:
+            rows = await (await self._economy()).catalog(limit=500)
+            if not rows:
+                await interaction.response.send_message(
+                    "The Isle store has no active dinosaur offers yet. Staff must add the approved tier prices to the server SQL catalog.",
+                    ephemeral=True,
+                )
+                return
+            view = IsleStorePanel(owner, self, rows)
+            await interaction.response.send_message(
+                embed=view.card(), view=view, ephemeral=True
+            )
+        except Exception:
+            await self._error(interaction)
 
     async def _error(self, interaction: discord.Interaction) -> None:
         log.exception("Isle economy request failed")
