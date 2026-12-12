@@ -39,6 +39,9 @@ class IsleStorePanel(discord.ui.View):
         self.buy_button = discord.ui.Button(label="Purchase selected", style=discord.ButtonStyle.success, row=2, disabled=True)
         self.buy_button.callback = self.purchase
         self.add_item(self.buy_button)
+        self.back_button = discord.ui.Button(label="Back to Dinosaur Vault", style=discord.ButtonStyle.secondary, row=2)
+        self.back_button.callback = self.back_to_vault
+        self.add_item(self.back_button)
 
     def _page_rows(self) -> list[dict]:
         return self.rows[self.page * 25:(self.page + 1) * 25]
@@ -103,6 +106,15 @@ class IsleStorePanel(discord.ui.View):
         self._add_selector()
         await interaction.response.edit_message(embed=self.card(), view=self)
 
+    async def back_to_vault(self, interaction: discord.Interaction) -> None:
+        from spryte_isle.vault_panel import VaultMenu
+        isle_cog = interaction.client.get_cog("isle")
+        if isle_cog is None:
+            await interaction.response.send_message("Dinosaur Vault is temporarily unavailable.", ephemeral=True)
+            return
+        view = VaultMenu(self.owner, isle_cog)
+        await interaction.response.edit_message(embed=view.card(), view=view, attachments=[])
+
     async def purchase(self, interaction: discord.Interaction) -> None:
         if self.selected_species is None:
             await interaction.response.send_message("Choose a dinosaur species first.", ephemeral=True)
@@ -155,6 +167,9 @@ class IsleRedemptionPanel(discord.ui.View):
         )
         self.redeem_button.callback = self.redeem
         self.add_item(self.redeem_button)
+        self.back_button = discord.ui.Button(label="Back to Dinosaur Vault", style=discord.ButtonStyle.secondary, row=1)
+        self.back_button.callback = self.back_to_vault
+        self.add_item(self.back_button)
 
     def card(self) -> discord.Embed:
         lines = [
@@ -178,6 +193,15 @@ class IsleRedemptionPanel(discord.ui.View):
         self.purchase_id = int(self.selector.values[0])
         self.redeem_button.disabled = False
         await interaction.response.edit_message(embed=self.card(), view=self)
+
+    async def back_to_vault(self, interaction: discord.Interaction) -> None:
+        from spryte_isle.vault_panel import VaultMenu
+        isle_cog = interaction.client.get_cog("isle")
+        if isle_cog is None:
+            await interaction.response.send_message("Dinosaur Vault is temporarily unavailable.", ephemeral=True)
+            return
+        view = VaultMenu(self.owner, isle_cog)
+        await interaction.response.edit_message(embed=view.card(), view=view, attachments=[])
 
     async def redeem(self, interaction: discord.Interaction) -> None:
         if self.purchase_id is None:
@@ -221,34 +245,29 @@ class IsleEconomyCommands(commands.GroupCog, group_name="isle-economy",
         return IsleEconomy(self._repo)
 
     async def open_redemptions(self, interaction: discord.Interaction, owner: int) -> None:
+        await interaction.response.defer()
         try:
             rows = await (await self._economy()).available_passes(owner)
             if not rows:
-                await interaction.response.send_message(
-                    "You have no unredeemed Growth Passes.",
-                    ephemeral=True,
-                )
+                await interaction.followup.send("You have no unredeemed Growth Passes.", ephemeral=True)
                 return
             view = IsleRedemptionPanel(owner, self, rows)
-            await interaction.response.send_message(
-                embed=view.card(), view=view, ephemeral=True
-            )
+            await interaction.edit_original_response(embed=view.card(), view=view, attachments=[])
         except Exception:
             await self._error(interaction)
 
     async def open_store(self, interaction: discord.Interaction, owner: int) -> None:
+        await interaction.response.defer()
         try:
             rows = await (await self._economy()).catalog(limit=500)
             if not rows:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     "The Isle store has no active dinosaur offers yet. Staff must add the approved tier prices to the server SQL catalog.",
                     ephemeral=True,
                 )
                 return
             view = IsleStorePanel(owner, self, rows)
-            await interaction.response.send_message(
-                embed=view.card(), view=view, ephemeral=True
-            )
+            await interaction.edit_original_response(embed=view.card(), view=view, attachments=[])
         except Exception:
             await self._error(interaction)
 
