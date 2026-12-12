@@ -6,7 +6,7 @@
 -- GRANT SELECT, INSERT ON `YOUR_DATABASE_NAME`.`spryte_isle_ledger` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';
 -- GRANT SELECT, INSERT, UPDATE ON `YOUR_DATABASE_NAME`.`spryte_isle_daily_claims` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';
 -- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_catalog` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';
--- GRANT SELECT, INSERT ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_purchases` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';
+-- GRANT SELECT, INSERT ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_purchases` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';\n-- GRANT SELECT, INSERT ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_redemptions` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';\n-- Grant the game-side worker SELECT, UPDATE on spryte_isle_grow_redemptions.
 -- The bot also needs SELECT on spryte_discord_links and the existing SpryteBridge telemetry tables.
 --
 -- Catalog prices are intentionally not seeded here. Add rows only after the
@@ -66,11 +66,24 @@ CREATE TABLE IF NOT EXISTS spryte_isle_grow_purchases (
     species VARCHAR(128) NOT NULL,
     tier VARCHAR(32) NOT NULL,
     price BIGINT UNSIGNED NOT NULL,
-    status VARCHAR(24) NOT NULL DEFAULT 'pending',
+    status VARCHAR(24) NOT NULL DEFAULT 'available',
     interaction_id BIGINT UNSIGNED NOT NULL,
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     PRIMARY KEY (purchase_id),
     UNIQUE KEY uq_spryte_isle_purchase_interaction (interaction_id),
     KEY idx_spryte_isle_purchase_player (server_id, steam_id, purchase_id),
     KEY idx_spryte_isle_purchase_pending (server_id, status, purchase_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS spryte_isle_grow_redemptions (
+    redemption_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    purchase_id BIGINT UNSIGNED NOT NULL,
+    server_id VARCHAR(64) NOT NULL,
+    steam_id CHAR(17) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'pending',
+    requested_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    processed_at DATETIME(3) NULL,
+    PRIMARY KEY (redemption_id),
+    UNIQUE KEY uq_spryte_isle_redemption_purchase (purchase_id),
+    KEY idx_spryte_isle_redemption_queue (server_id, status, redemption_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
