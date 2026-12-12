@@ -6,7 +6,7 @@
 -- GRANT SELECT, INSERT ON `YOUR_DATABASE_NAME`.`spryte_isle_ledger` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';
 -- GRANT SELECT, INSERT, UPDATE ON `YOUR_DATABASE_NAME`.`spryte_isle_daily_claims` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';
 -- GRANT SELECT ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_catalog` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';
--- GRANT SELECT, INSERT ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_purchases` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';\n-- GRANT SELECT, INSERT ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_redemptions` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';\n-- Grant the game-side worker SELECT, UPDATE on spryte_isle_grow_redemptions.
+-- GRANT SELECT, INSERT ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_purchases` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';\n-- GRANT SELECT, INSERT ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_redemptions` TO 'YOUR_BOT_USER'@'YOUR_BOT_HOST';\n-- GRANT SELECT, UPDATE ON `YOUR_DATABASE_NAME`.`spryte_isle_grow_redemptions` TO 'YOUR_BRIDGE_USER'@'YOUR_BRIDGE_HOST';
 -- The bot also needs SELECT on spryte_discord_links and the existing SpryteBridge telemetry tables.
 --
 -- Catalog prices are intentionally not seeded here. Add rows only after the
