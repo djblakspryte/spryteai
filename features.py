@@ -37,7 +37,10 @@ FEATURES = {
     "raids": Feature(("cogs.commands.RaidCommands",), requires=("pokemon",)),
     "streaming": Feature(("cogs.commands.StreamCommands",)),
     "twitch": Feature(("cogs.commands.TwitchCommands",)),
-    "isle": Feature(("cogs.commands.IsleCommands",)),
+    "isle": Feature((
+        "cogs.commands.IsleCommands",
+        "cogs.commands.IsleEconomyCommands",
+    )),
 }
 
 

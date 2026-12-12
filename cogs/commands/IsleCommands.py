@@ -128,7 +128,7 @@ class IsleCommands(commands.GroupCog, name="isle", group_name="isle", group_desc
     async def panel(self, interaction: discord.Interaction) -> None:
         embed = discord.Embed(title="SpryteHaven | The Isle", color=0xB49762,
                               description="Manage parked dinosaurs, check live stats, and connect Steam.")
-        embed.add_field(name="Dinosaur Vault", value="Browse, park, and restore your dinos.", inline=False)
+        embed.add_field(name="Dinosaur Vault", value="Browse, buy, redeem, park, and restore dinosaurs; manage Isle Credits.", inline=False)
         embed.add_field(name="In-Game Tools", value="Check your active dino’s stats.", inline=False)
         embed.add_field(name="Steam Account", value="Link or manage your Steam account.", inline=False)
         await interaction.response.send_message(embed=embed, view=IslePanel())
