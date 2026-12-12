@@ -113,6 +113,55 @@ class IsleEconomy:
             ORDER BY price, species LIMIT %s
         """, (self.repo.server_id, f"%{query}%", max(1, min(limit, 500))))
 
+    async def available_passes(self, discord_id: int) -> list[dict[str, Any]]:
+        return await self.repo._fetch("""
+            SELECT p.purchase_id, p.species, p.tier, p.price
+            FROM spryte_isle_grow_purchases AS p
+            JOIN spryte_discord_links AS link ON link.steam_id=p.steam_id
+            WHERE p.server_id=%s AND link.discord_id=%s AND p.status='available'
+            ORDER BY p.purchase_id DESC LIMIT 25
+        """, (self.repo.server_id, discord_id))
+
+    async def request_redemption(self, discord_id: int, purchase_id: int) -> dict[str, Any]:
+        """Atomically reserve a pass and add a server-side redemption request."""
+        async with self.repo.pool.acquire() as conn:
+            await conn.begin()
+            try:
+                async with conn.cursor() as cur:
+                    await cur.execute("""
+                        SELECT steam_id FROM spryte_discord_links
+                        WHERE discord_id=%s FOR UPDATE
+                    """, (discord_id,))
+                    link = await cur.fetchone()
+                    if not link:
+                        await conn.rollback()
+                        return {"status": "unlinked"}
+                    steam_id = link["steam_id"]
+                    await cur.execute("""
+                        SELECT species FROM spryte_isle_grow_purchases
+                        WHERE purchase_id=%s AND server_id=%s AND steam_id=%s AND status='available'
+                        FOR UPDATE
+                    """, (purchase_id, self.repo.server_id, steam_id))
+                    purchase = await cur.fetchone()
+                    if not purchase:
+                        await conn.rollback()
+                        return {"status": "unavailable"}
+                    await cur.execute("""
+                        INSERT INTO spryte_isle_grow_redemptions
+                            (purchase_id, server_id, steam_id, status)
+                        VALUES (%s, %s, %s, 'pending')
+                    """, (purchase_id, self.repo.server_id, steam_id))
+                    await cur.execute("""
+                        UPDATE spryte_isle_grow_purchases
+                        SET status='redeem_pending'
+                        WHERE purchase_id=%s AND status='available'
+                    """, (purchase_id,))
+                await conn.commit()
+                return {"status": "queued", "purchase_id": purchase_id, "species": purchase["species"]}
+            except Exception:
+                await conn.rollback()
+                raise
+
     async def buy_growth_pass(
         self, discord_id: int, species: str, interaction_id: int
     ) -> dict[str, Any]:
