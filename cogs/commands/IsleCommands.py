@@ -18,6 +18,7 @@ from spryte_isle.parking_demo import queue, storage
 from spryte_isle.vault_panel import VaultMenu
 from spryte_isle.vault_map import GatewayMap
 from spryte_isle.teleport_probe import run_probe
+from cogs.commands.IsleEconomyCommands import IsleEconomyPanel
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +132,7 @@ class IsleCommands(commands.GroupCog, name="isle", group_name="isle", group_desc
         embed.add_field(name="Dinosaur Vault", value="Browse, park, and restore your dinos.", inline=False)
         embed.add_field(name="In-Game Tools", value="Check your active dino’s stats.", inline=False)
         embed.add_field(name="Steam Account", value="Link or manage your Steam account.", inline=False)
+        embed.add_field(name="Isle Economy", value="Claim Isle Credits and buy dinosaur Growth Passes.", inline=False)
         await interaction.response.send_message(embed=embed, view=IslePanel())
 
     @app_commands.command(name="teleport-test", description="Teleport your dinosaur to the fixed test waypoint")
@@ -348,6 +350,25 @@ class IslePanel(discord.ui.View):
             embed=discord.Embed(title="Steam Account", description="Link Steam to access your live dinosaur and storage.",
                                 color=0xB49762),
             view=IsleTools(interaction.user.id, steam=True), ephemeral=True)
+
+
+    @discord.ui.button(label="Isle Economy", style=discord.ButtonStyle.success,
+                       custom_id="spryteai:isle:hub:economy")
+    async def economy(self, interaction, button):
+        cog = interaction.client.get_cog("IsleEconomyCommands")
+        if cog is None:
+            await interaction.response.send_message("The Isle economy is temporarily unavailable.", ephemeral=True)
+            return
+        embed = discord.Embed(
+            title="Isle Economy",
+            description="Isle Credits are stored on the game server and are separate from PokeCreds.",
+            color=0xB49762,
+        )
+        await interaction.response.send_message(
+            embed=embed,
+            view=IsleEconomyPanel(interaction.user.id, cog),
+            ephemeral=True,
+        )
 
 
 class IsleTools(LegacyIslePanel):
