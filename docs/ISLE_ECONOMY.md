@@ -20,6 +20,6 @@ Players link their Steam account with `/isle link`, open **Dinosaur Vault** from
 - `/isle-economy shop`
 - `/isle-economy buy`
 
-The disabled **Buy Dino** control was moved out of Dinosaur Vault and now appears as **Buy Dino** inside the Isle Economy panel. The panel shows balance and daily shortcuts, and its store selector pages through the configured species offers.
+**Dinosaur Vault** is the single player menu for this flow. Its Buy Dino selector pages through the configured species offers; Redeem Pass queues a purchased pass for server-side fulfillment.
 
 Daily claims currently award a random 200–500 Isle Credits, once every 24 hours, with a 50,000-credit balance cap. Purchases use only Isle Credits. Redeemed passes enter the server-side redemption queue. A SpryteBridge worker must consume that queue and apply the configured growth before redemptions take effect in game.
